@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.0.0
-// @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4.
+// @version      1.1.0
+// @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. Press 5 for a local dislike.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
 // @homepageURL  https://github.com/RealBeepMcJeep/something-civitai-userjs
@@ -37,6 +37,10 @@
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const hidden = new Set(GM_getValue('hidden', []));
   const stars = new Set(GM_getValue('stars', []));
+  // Keep private ratings independent of Civitai reactions, favorites and visibility.
+  // GM storage is shared across the two hosts and survives clearing site cookies.
+  const dislikes = new Set(GM_getValue('dislikes', []));
+  const dislikeTitle = 'Toggle local dislike (5) · Saved in Violentmonkey only';
   const host = document.createElement('div');
   host.id = 'civitai-quickview';
   host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483600;pointer-events:none';
@@ -55,6 +59,7 @@
     'button{border:1px solid #ffffff1c;background:#202530;color:inherit;border-radius:8px;cursor:pointer;padding:7px 12px;font:inherit}',
     'button:hover,button:focus-visible{background:#343d4d}button[aria-pressed=true]{color:#a2f5e0;border-color:#68c6b4;background:#133e3a}',
     '#react button{font-size:19px;padding:5px 15px} small,kbd{color:#aeb6c6;font:12px system-ui}kbd{margin-right:9px}',
+    '#react button[data-k="5"]{margin-left:4px}#react button[data-k="5"][aria-pressed=true]{color:#ffe6e0;background:#652f32;border-color:#ff968a}',
     'main{position:relative;min-height:0;display:flex}#stage{flex:1;min-width:0;display:grid;place-items:center;grid-template:100% / 100%;overflow:hidden}',
     'img,video{width:100%;height:100%;object-fit:contain}img.zoom{cursor:zoom-in}#stage.expanded{display:block;overflow:auto;overscroll-behavior:contain}#stage.expanded img{width:auto;height:auto;min-width:100%;cursor:zoom-out}',
     'aside{width:min(390px,44vw);background:#151922;overflow:auto;overscroll-behavior:contain;padding:20px;color:#dee5f1;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}',
@@ -74,9 +79,29 @@
     $('#react').append(b);
     return b;
   });
+  const down = document.createElement('button');
+  down.dataset.k = '5';
+  down.title = dislikeTitle;
+  down.setAttribute('aria-label', 'Local dislike (5)');
+  down.innerHTML = '<kbd>5</kbd>👎';
+  $('#react').append(down);
   const css = document.createElement('style');
   css.textContent =
     '[data-cq-hidden]>*{visibility:hidden!important;pointer-events:none!important}[data-cq-hidden]::after{content:"Hidden · H to restore";position:absolute;inset:0;display:grid;place-items:center;background:#181d27;color:#a7b3c9;font:14px system-ui;pointer-events:none}[data-cq-star]{outline:3px solid #e6b54d!important;outline-offset:-3px}';
+  css.textContent += `
+    [data-cq-tile] > button[data-cq-down] {
+      position:absolute; z-index:12; top:46%; left:10px; transform:translateY(-50%);
+      border:1px solid #ffffff55; border-radius:9px; box-shadow:0 2px 6px #0004;
+      background:#151922eb; color:white; padding:6px 8px; cursor:pointer;
+      font:16px/1.2 system-ui; opacity:0; pointer-events:none;
+    }
+    [data-cq-tile]:hover > button[data-cq-down],
+    [data-cq-tile] > button[data-cq-down]:focus-visible,
+    [data-cq-tile] > button[data-cq-down][aria-pressed=true] {opacity:1;pointer-events:auto}
+    [data-cq-tile] > button[data-cq-down][aria-pressed=true] {background:#652f32f5;border-color:#ff968a}
+    [data-cq-tile] > button[data-cq-down]:hover {outline:2px solid #fff}
+    [data-cq-tile][data-masonry-item] > button[data-cq-down] {left:calc(10px + var(--cq-inset,0px))}
+  `;
   document.head.append(css);
   let current,
     origin,
@@ -137,7 +162,7 @@
     if (!node?.closest || node.closest(modal)) return null;
     const a = node.closest(LINK);
     if (a) return item(a);
-    const box = node.closest(CARD + ', [data-masonry-item],[data-cq-hidden]');
+    const box = node.closest(CARD + ', [data-masonry-item],[data-cq-hidden],[data-cq-tile]');
     return box && item(box.querySelector(LINK));
   }
   const live = (t) =>
@@ -169,17 +194,64 @@
     root.toggleAttribute('data-cq-hidden', hidden.has(id));
     root.toggleAttribute('data-cq-star', stars.has(id));
   }
+  // One control per mounted card. The handle is bound to the exact link and ID.
+  // A recycled tile cannot transfer a pending click to its next occupant.
+  const tiles = new Map();
   function refreshMarks() {
-    for (const el of document.querySelectorAll('[data-cq-hidden],[data-cq-star]')) annotate(el, '');
-    if (!supported() || !(stars.size || hidden.size)) return;
-    for (const a of document.querySelectorAll(LINK)) {
-      const id = /^\/images\/(\d+)/.exec(a.pathname)?.[1];
-      if (id && (stars.has(id) || hidden.has(id))) {
+    const active = new Set();
+    if (supported())
+      for (const a of document.querySelectorAll(LINK)) {
+        const id = /^\/images\/(\d+)\/?$/.exec(a.pathname)?.[1];
+        if (!id || a.origin !== location.origin || !a.querySelector('img,video') || a.closest(modal))
+          continue;
         const root = cardFor(a);
-        if (root) annotate(root, id);
+        if (!root || active.has(root)) continue;
+        active.add(root);
+        annotate(root, id);
+        let entry = tiles.get(root);
+        if (entry?.id !== id || entry.link !== a || entry.button.parentNode !== root) {
+          entry?.button.remove();
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.cqDown = '';
+          button.setAttribute('aria-label', 'Local dislike (5)');
+          button.title = dislikeTitle;
+          button.textContent = '👎';
+          root.setAttribute('data-cq-tile', '');
+          if (root.hasAttribute('data-masonry-item')) {
+            button.style.setProperty('--cq-inset', getComputedStyle(root).paddingLeft);
+          }
+          button.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.isTrusted || current || hidden.has(id) || !supported() || nativeOverlay()) return;
+            const t = item(a);
+            if (t?.id === id && t.root === root) run('5', t);
+          });
+          root.append(button);
+          entry = { button, link: a, id };
+          tiles.set(root, entry);
+        }
+        entry.button.setAttribute('aria-pressed', String(dislikes.has(id)));
       }
+    for (const [root, entry] of tiles) {
+      if (active.has(root)) continue;
+      entry.button.remove();
+      root.removeAttribute('data-cq-tile');
+      annotate(root, '');
+      tiles.delete(root);
     }
   }
+  function reloadDislikes() {
+    const saved = GM_getValue('dislikes', []);
+    dislikes.clear();
+    for (const id of saved) dislikes.add(id);
+  }
+  window.addEventListener('focus', () => {
+    reloadDislikes();
+    refreshMarks();
+    syncButtons();
+  });
   let markTimer;
   function queueMarks() {
     if (!markTimer)
@@ -190,13 +262,18 @@
   }
   const watch = new MutationObserver((records) => {
     if (
-      (stars.size || hidden.size) &&
+      (supported() || tiles.size) &&
       !markTimer &&
       records.some(
         (r) =>
           r.type === 'attributes' ||
-          Array.from(r.addedNodes).some(
-            (e) => e.nodeType === 1 && (e.matches(LINK) || e.querySelector(LINK)),
+          [...r.addedNodes, ...r.removedNodes].some(
+            (e) =>
+              e.nodeType === 1 &&
+              (e.matches(LINK) ||
+                e.querySelector(LINK) ||
+                e.matches('[data-cq-tile],img,video') ||
+                e.querySelector('[data-cq-tile]')),
           ),
       )
     )
@@ -233,6 +310,7 @@
       const active = live(current) && pressed(badge(current, LABELS[i]));
       if (b.getAttribute('aria-pressed') !== String(active)) b.setAttribute('aria-pressed', String(active));
     });
+    down.setAttribute('aria-pressed', String(dislikes.has(current.id)));
     $('[data-k=f]').setAttribute('aria-pressed', String(stars.has(current.id)));
     $('[data-k=f]').textContent = stars.has(current.id) ? '★ Saved' : '☆ Favorite';
     $('[data-k=h]').textContent = hidden.has(current.id) ? 'Unhide' : 'Hide';
@@ -541,6 +619,12 @@
       window.open(t.href, '_blank', 'noopener,noreferrer');
       return;
     }
+    if (k === '5') {
+      reloadDislikes();
+      toggle(dislikes, 'dislikes', t.id);
+      flash((dislikes.has(t.id) ? '👎 Disliked locally' : 'Local dislike removed') + '  ·  #' + t.id);
+      return;
+    }
     if (k === 'f') {
       toggle(stars, 'stars', t.id);
       flash((stars.has(t.id) ? '★ Saved locally' : 'Removed local favorite') + '  ·  #' + t.id);
@@ -653,6 +737,7 @@
     '2',
     '3',
     '4',
+    '5',
     'f',
     'h',
     'c',
@@ -740,8 +825,9 @@
       a.rel = 'noopener noreferrer';
       a.textContent = 'Image #' + id;
       a.style.cssText = 'color:#98e3d4;margin-right:18px';
-      del.textContent = key === 'stars' ? 'Remove' : 'Unhide';
+      del.textContent = key === 'hidden' ? 'Unhide' : 'Remove';
       del.onclick = () => {
+        if (set === dislikes) reloadDislikes();
         if (set.has(id)) toggle(set, key, id);
         row.remove();
         title.textContent = label + ' (' + set.size + ')';
@@ -760,5 +846,10 @@
   GM_registerMenuCommand('Quickview · Hidden images', () => {
     close();
     library(hidden, 'Hidden images', 'hidden');
+  });
+  GM_registerMenuCommand('Quickview · Local dislikes', () => {
+    close();
+    reloadDislikes();
+    library(dislikes, 'Local dislikes', 'dislikes');
   });
 })();

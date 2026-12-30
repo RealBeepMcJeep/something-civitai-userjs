@@ -75,6 +75,48 @@ def run(browser, domain, style):
     key('Control+1')
     key('Meta+2')
     assert not p.evaluate('events')
+    # A private rating works from either surface and never dispatches a site action.
+    thumb=p.locator('#c1 [data-cq-down]')
+    down=ui.locator('button[data-k="5"]')
+    key('Control+5')
+    key('Meta+5')
+    expect(thumb).to_have_attribute('aria-pressed','false')
+    p.keyboard.down('5')
+    p.keyboard.down('5')
+    p.keyboard.up('5')
+    expect(thumb).to_have_attribute('aria-pressed','true')
+    assert p.evaluate('marks.dislikes')==['1']
+    key('Space')
+    expect(down).to_have_attribute('aria-pressed','true')
+    key('j')
+    expect(down).to_have_attribute('aria-pressed','false')
+    key('5')
+    assert p.evaluate('marks.dislikes')==['1','2']
+    expect(ui.locator('#id')).to_have_text('#2')
+    down.click()
+    assert p.evaluate('marks.dislikes')==['1']
+    key('Escape')
+    first.hover()
+    thumb.click()
+    assert p.evaluate('marks.dislikes')==[]
+    expect(view).to_be_hidden()
+    first.hover()
+    key('5')
+    # Simulate another domain reading this script's shared GM storage.
+    saved=p.evaluate('marks')
+    p.goto(url.replace('civitai.'+domain,'civitai.'+('com' if domain=='red' else 'red')))
+    p.evaluate('state=>window.marks=state',saved)
+    p.evaluate(SCRIPT)
+    expect(thumb).to_have_attribute('aria-pressed','true')
+    p.evaluate('menus[2]()')
+    ui.locator('dialog button',has_text='Remove').click()
+    ui.locator('dialog button',has_text='Close').click()
+    expect(thumb).to_have_attribute('aria-pressed','false')
+    assert p.evaluate('marks.dislikes')==[]
+    assert not p.evaluate('events')
+    p.goto(url)
+    p.evaluate(SCRIPT)
+    first.hover()
     for i,name in enumerate(['Like','Heart','Laugh','Cry'],1):
         key(str(i))
         p.wait_for_function("n=>events.length===n",arg=2*i-1,timeout=1800)
@@ -110,6 +152,10 @@ def run(browser, domain, style):
     key('k')
     expect(ui.locator('#id')).to_have_text('#1')
     key('f')
+    assert p.evaluate('marks.stars')==['1']
+    key('5')
+    assert p.evaluate('marks')=={'stars':['1'],'dislikes':['1']}
+    key('5')
     assert p.evaluate('marks.stars')==['1']
     key('h')
     expect(ui.locator('#id')).to_have_text('#2')
