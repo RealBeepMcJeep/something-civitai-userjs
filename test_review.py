@@ -34,6 +34,7 @@ def review(browser,domain):
     key=p.keyboard.press
     def at(i):
         expect(ui.locator('#id')).to_have_text(f'#{i}',timeout=3000)
+        expect(ui.locator("#position")).to_have_text(f"Image {i}")
     def skip(name):
         ui.locator(f'[data-skip="{name}"]').click()
     def state(i):

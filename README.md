@@ -86,6 +86,10 @@ Each snapshot includes the displayed prompts, parameters, resources, creator det
 
 Use the sliders icon near **Create** in the site header, **Settings** or the comma key in the viewer, or **Violentmonkey → Quickview · Settings**. The **Browsing** switches save immediately. The viewer buttons and Violentmonkey commands show **On** or **Off**.
 
+**Image 17** beside the Civitai ID means the 17th image in this gallery, counting from 1 in the grid’s visual order. It includes images skipped by Quickview. If you open Image 12 and skip four cards, the next stop reads Image 17. Back and Forward restore the numbers along with the images. The model showcase and the community gallery count separately.
+
+Quickview remembers card positions for the current page as you scroll. It counts each distinct image card once, including locally hidden cards, and ignores non-image slots such as ads. If Civitai loads a section without the earlier rows, **Image ≥17** means Quickview can account for at least 17 positions. No extra network requests or persistent history entries are needed to count cards.
+
 **Left retraces your path. Right replays it.** If you visited A → C → F, two Left presses take you back to A. Two Right presses return you to F via C, even if you have since reacted to C or changed a skip setting. Only the next Right press searches for a new image using the current filters. At the start of your path, Left can add earlier images without filtering. Hidden images stay hidden. Closing the viewer starts a fresh path next time.
 
 | Switch | When searching forward, skip images that… |
@@ -152,6 +156,7 @@ python test_cache.py
 python test_parallax.py
 python test_versions.py
 python test_settings.py
+python test_positions.py
 ```
 
 The tests use simulated pages, real IndexedDB, simulated Violentmonkey storage and Parallax requests, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.

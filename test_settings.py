@@ -47,6 +47,7 @@ def run(browser, domain):
 
     def at(i):
         expect(ui.locator("#id")).to_have_text(f"#{i}")
+        expect(ui.locator("#position")).to_have_text(f"Image {i}")
         expect(ui.locator("#stage img")).to_have_attribute("alt", f"Image {i}")
 
     p.locator("[data-cq-settings]").click()

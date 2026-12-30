@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.7.2
+// @version      1.8.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -54,7 +54,7 @@
   const ui = host.attachShadow({ mode: 'open' });
   document.body.append(host);
   ui.innerHTML =
-    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><button class="next" data-k="j" aria-label="Next (J or right)">›</button><aside hidden tabindex="0"></aside></main><footer><div id="react"></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
+    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="position" aria-live="polite" aria-atomic="true"></span><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><button class="next" data-k="j" aria-label="Next (J or right)">›</button><aside hidden tabindex="0"></aside></main><footer><div id="react"></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
   const $ = (s) => ui.querySelector(s);
   $('style').textContent = [
     ':host{color-scheme:dark}*{box-sizing:border-box} [hidden]{display:none!important}',
@@ -62,6 +62,7 @@
     'section{position:absolute;inset:0;pointer-events:auto;background:#080a0efc;display:grid;grid-template-rows:auto minmax(0,1fr) auto;outline:none;overscroll-behavior:contain}',
     'header,footer,#react{display:flex;align-items:center;justify-content:center;gap:7px;flex-wrap:wrap}',
     'header,footer{padding:12px 16px;background:#12151c;border-bottom:1px solid #ffffff14}footer{flex-direction:column;border-top:1px solid #ffffff14}',
+    '#position{font-weight:650;color:#99efdd;background:#153832;border:1px solid #27534a;padding:3px 8px;border-radius:6px;font-variant-numeric:tabular-nums;white-space:nowrap}',
     'strong{letter-spacing:.13em;color:#89dbca;font-size:12px}#id{margin-right:auto;color:#afb6c3;font-variant-numeric:tabular-nums}',
     'button{border:1px solid #ffffff1c;background:#202530;color:inherit;border-radius:8px;cursor:pointer;padding:7px 12px;font:inherit}',
     'button:hover,button:focus-visible{background:#343d4d}button[aria-pressed=true]{color:#a2f5e0;border-color:#68c6b4;background:#133e3a}',
@@ -75,7 +76,11 @@
     'output{position:absolute;bottom:15%;left:50%;transform:translateX(-50%);max-width:90%;background:#202733;border:1px solid #728394;border-radius:10px;padding:10px 18px;box-shadow:0 4px 25px #0006;text-align:center}',
     '#when{font-size:11px}#react [data-k="0"]{font-size:13px;min-height:39px}button[data-skip]{font-size:12px}button[data-skip][aria-pressed=true]::before{content:"✓ "}',
     '#history{pointer-events:auto;background:#151922;color:#edf0f6;font:14px system-ui;border-radius:14px;border:1px solid #434b5c;width:min(740px,94vw);padding:0}#history::backdrop{background:#0009}#history .tablewrap{max-height:60vh;overflow:auto}#history table{width:100%;border-collapse:collapse}#history th{position:sticky;top:0;background:#242a36}#history td,#history th{padding:9px 12px;text-align:left;border-bottom:1px solid #ffffff13}#history a{color:#99e3d1}#history input{background:#252d3c;color:white;font:inherit;padding:8px;border:1px solid #51596a;border-radius:6px;max-width:165px}#history footer{flex-direction:row}#history button:disabled{opacity:.4}',
-    '@media(max-width:720px){header,footer{padding:6px}button{padding:5px 8px}strong,small{display:none}#react button{padding:5px 9px}}',
+    'header{position:relative;padding-right:62px}header [data-k=escape]{position:absolute;right:12px;top:50%;transform:translateY(-50%)}',
+    '@media(max-width:1599px){header{gap:5px;padding-left:12px;padding-right:54px}header button{padding-inline:8px}}',
+    '@media(max-width:1399px){header strong{display:none}header button{font-size:13px;padding-inline:6px}}',
+    '@media(max-width:1279px){header [data-skip]{order:2}header::after{content:"";order:1;flex-basis:100%;height:0;margin-top:-5px}}',
+    '@media(max-width:720px){header,footer{padding:6px}header{padding-right:48px}button{padding:5px 8px}strong,small{display:none}#react button{padding:5px 9px}}',
   ].join('\n');
   const viewer = $('section'),
     stage = $('#stage'),
@@ -430,11 +435,7 @@
       const filter = getComputedStyle(el).filter;
       if (filter.includes('blur(')) return null;
     }
-    const group =
-      root.closest(FEED) ||
-      root.closest('.transform-3d')?.parentElement ||
-      root.closest('main') ||
-      document.body;
+    const group = galleryOf(root);
     return { id, link, root, group, src, video: media.tagName === 'VIDEO', href: link.href };
   }
   function here(node) {
@@ -450,6 +451,93 @@
     t.link.pathname.replace(/\/$/, '') === '/images/' + t.id &&
     cardFor(t.link) === t.root;
   const hovered = () => pointer && here(document.elementFromPoint(pointer.x, pointer.y));
+  function galleryOf(root) {
+    return (
+      root.closest(FEED) ||
+      root.closest('.transform-3d')?.parentElement ||
+      root.closest('main') ||
+      document.body
+    );
+  }
+  // The DOM is column-major and only contains a sliding window of a masonry feed.
+  // Keep ID + layout coordinates, never cards or media, for the lifetime of this gallery.
+  const galleryPositions = new WeakMap();
+  const visualOrder = (a, b) => a.top - b.top || a.left - b.left;
+  function indexGallery(group, cards) {
+    const bounds = group.getBoundingClientRect();
+    const seen = new Set();
+    const rows = [];
+    for (const { root, id } of cards) {
+      if (seen.has(id)) continue;
+      const box = root.getBoundingClientRect();
+      if (!box.width || !box.height) continue;
+      seen.add(id);
+      rows.push({ id, top: Math.round(box.top - bounds.top), left: box.left - bounds.left });
+    }
+    if (!rows.length) return;
+    rows.sort(visualOrder);
+    let state = galleryPositions.get(group);
+    const overlap = state?.url === location.href ? rows.filter((r) => state.ranks.has(r.id)).length : 0;
+    const first = cards.find((c) => c.id === rows[0].id).root.closest('[data-masonry-item]');
+    const offset =
+      first && first.getBoundingClientRect().top - first.parentElement.getBoundingClientRect().top;
+    const midGrid = offset > 1;
+    // A new filter can replace a whole grid without replacing the wrapper.
+    if (!state || state.url !== location.href || (!overlap && !midGrid)) {
+      state = { url: location.href, order: [], ranks: new Map(), partial: midGrid };
+      galleryPositions.set(group, state);
+    }
+    if (!overlap && state.order.length) state.partial = true;
+    if (overlap === state.order.length) {
+      // All known cards are still present. Follow any reflow as thumbnails load.
+      state.order = rows;
+      state.partial = midGrid;
+      rows.forEach((r, i) => state.ranks.set(r.id, i + 1));
+      return;
+    }
+    // Scrolling down normally appends in O(new cards). Only renumber a suffix
+    // if an earlier card first appears after scrolling back up or filling a gap.
+    let start = state.order.length;
+    for (const row of rows) {
+      if (state.ranks.has(row.id)) continue;
+      const order = state.order;
+      let i = order.length;
+      while (i > 0 && visualOrder(order[i - 1], row) > 0) i--;
+      order.splice(i, 0, row);
+      start = Math.min(start, i);
+    }
+    for (let i = start; i < state.order.length; i++) state.ranks.set(state.order[i].id, i + 1);
+  }
+  function scanPositions(onlyGroup) {
+    const groups = new Map();
+    function include(root, id) {
+      const group = galleryOf(root);
+      if (onlyGroup && group !== onlyGroup) return;
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push({ root, id });
+    }
+    if (onlyGroup) {
+      // The viewer may advance before the debounced card observer runs.
+      for (const a of onlyGroup.querySelectorAll(LINK)) {
+        const id = /^\/images\/(\d+)\/?$/.exec(a.pathname)?.[1];
+        const root = id && a.origin === location.origin && a.querySelector('img,video') && cardFor(a);
+        if (root) include(root, id);
+      }
+    } else {
+      for (const [root, entry] of tiles) include(root, entry.id);
+    }
+    for (const [group, cards] of groups) indexGallery(group, cards);
+  }
+  function positionOf(t) {
+    let state = galleryPositions.get(t.group);
+    if (state?.url !== location.href || !state.ranks.has(t.id)) {
+      scanPositions(t.group);
+      state = galleryPositions.get(t.group);
+    }
+    const n = state?.ranks.get(t.id);
+    return n ? (state.partial ? '≥' : '') + n.toLocaleString() : '—';
+  }
+
   function listing(group) {
     const ids = new Set(),
       list = [];
@@ -461,7 +549,7 @@
       ids.add(t.id);
       list.push({ ...t, top: Math.round(box.top), left: box.left });
     }
-    return list.sort((a, b) => a.top - b.top || a.left - b.left);
+    return list.sort(visualOrder);
   }
   function scrollParent(el) {
     for (let p = el.parentElement; p && p !== document.body; p = p.parentElement)
@@ -531,6 +619,7 @@
       annotate(root, '');
       tiles.delete(root);
     }
+    scanPositions();
   }
   function reloadDislikes() {
     const saved = GM_getValue('dislikes', []);
@@ -1978,7 +2067,7 @@
   }
   function addStop(t, dir = 1) {
     const { id, src, video, href } = t;
-    const entry = { id, src, video, href, scroll: origin.el.scrollTop };
+    const entry = { id, src, video, href, position: positionOf(t), scroll: origin.el.scrollTop };
     if (dir < 0) trail.unshift(entry);
     else trail.push(entry);
     cursor = dir < 0 ? 0 : trail.length - 1;
@@ -2036,6 +2125,11 @@
     stage.className = '';
     stage.querySelector('video')?.pause();
     stage.replaceChildren();
+    const position = trail[cursor].position;
+    $('#position').textContent = 'Image ' + position;
+    $('#position').title = position.startsWith('≥')
+      ? 'Minimum gallery position. Some earlier cards were never loaded in this tab.'
+      : 'Position in this gallery, including images skipped by Quickview';
     $('#id').textContent = '#' + t.id;
     const media = document.createElement(t.video ? 'video' : 'img');
     if (t.video) {
@@ -2152,6 +2246,7 @@
       if (filtersActive && idx >= 0 && list[idx + dir]) {
         const edge = dir > 0 ? list.at(-1) : list[0];
         if (!visited.has(edge.id)) {
+          positionOf(edge);
           visited.add(edge.id);
           last = edge;
           center(last);
