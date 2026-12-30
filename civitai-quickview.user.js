@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.7.1
+// @version      1.7.2
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -2895,6 +2895,7 @@
       [role=switch][aria-checked=true] i{background:#70d6bd}
       [role=switch][aria-checked=true] i:before{transform:translateX(16px);background:#112b28}
       .bottom{padding:14px 22px;border-top:1px solid #353c46;justify-content:flex-end}
+      #version{font-size:12px;font-weight:550;font-variant-numeric:tabular-nums;color:#c5ceda;white-space:nowrap;margin-right:6px}
       .primary{background:#84dec9;color:#102d28;border-color:transparent}
       .primary:hover{background:#a3f1df}
       .danger{color:#ffa6a4;background:#302329;border-color:#644049}
@@ -2930,9 +2931,11 @@
         <p>Include any port or proxy path, such as /api/feature. Leave off /v1. Test connection adds /health to this URL and sends no image or hash.</p>
         <p>When enabled, opening a still image downloads its original to check its SHA-256. Only P or Analyze can submit missing image bytes. Turning this off cancels Quickview’s pending requests.</p>
       </article>
-      <div class="bottom"><span class="quiet space">Switches save immediately</span><button class="primary" id="done">Done</button></div>
+      <div class="bottom"><span class="quiet space">Switches save immediately</span><span id="version" title="Userscript running in this tab"></span><button class="primary" id="done">Done</button></div>
     `;
     get('.top').insertAdjacentHTML('afterbegin', sliders);
+    const version = typeof GM_info !== 'undefined' && GM_info.script?.version;
+    get('#version').textContent = version ? 'Quickview v' + version : 'Version unavailable';
     function on(button, fn) {
       button.onclick = (e) => {
         if (e.isTrusted) fn();

@@ -1,4 +1,5 @@
 """Offline Firefox tests for the settings dialog, session path and server failures."""
+import re
 from playwright.sync_api import sync_playwright, expect
 from test_quickview import SCRIPT, STUBS, tile
 
@@ -36,6 +37,8 @@ def run(browser, domain):
       };
     """)
     p.goto('https://civitai.'+domain+'/images?tags=42')
+    version = re.search(r"^// @version\s+(\S+)", SCRIPT, re.M).group(1)
+    p.evaluate("version => window.GM_info = {script: {version}}", version)
     # Only open the nested settings shadow tree to the automated test.
     p.evaluate(SCRIPT.replace("mode: 'closed'", "mode: 'open'"))
     ui = p.locator("#civitai-quickview")
@@ -48,6 +51,9 @@ def run(browser, domain):
 
     p.locator("[data-cq-settings]").click()
     expect(dlg).to_be_visible()
+    footer_version = dlg.locator(".bottom #version")
+    expect(footer_version).to_be_visible()
+    expect(footer_version).to_have_text("Quickview v" + version)
     expect(dlg.locator('[role=switch]:visible')).to_have_count(3)
     gallery = dlg.get_by_role("switch", name="Skip seen thumbnails")
     expect(gallery).to_have_attribute("aria-checked", "false")
@@ -87,6 +93,7 @@ def run(browser, domain):
     at(5)
     key("p")
     expect(dlg.locator("#serverStatus")).to_contain_text("Paused")
+    expect(footer_version).to_be_visible()
     field=dlg.locator("#endpoint")
     expect(field).to_have_value("http://127.0.0.1:22222")
     for invalid in ["https://user:secret@localhost/path", "https://localhost/path?q=1",
@@ -113,6 +120,7 @@ def run(browser, domain):
     dlg.locator("#forget").click()
     assert p.evaluate("marks['parallax.origin']===''")
     dlg.locator('[data-page=history]').click()
+    expect(footer_version).to_be_visible()
     dlg.get_by_role("button", name="Clear opened in Quickview").click()
     dlg.locator("#cancel").click()
     assert p.evaluate("marks['views.4'][4][1]")==456

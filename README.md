@@ -136,6 +136,8 @@ The script stores the image ID in Violentmonkey. It sends no dislike request to 
 
 ## Updates and development
 
+The bottom of every Quickview settings tab shows the userscript version running in that browser tab. After updating in Violentmonkey, reload your open Civitai tabs to run the new version.
+
 Violentmonkey checks the raw userscript on the main branch. To distribute an update, bump `@version` in the header, run the tests and commit the file to main. The next automatic or manual update check can then pick it up. Changes to a local installed copy may be overwritten.
 
 Run the isolated Firefox tests from this directory with Python and Playwright installed.
