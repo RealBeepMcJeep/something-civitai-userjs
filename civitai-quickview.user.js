@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.1.0
-// @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. Press 5 for a local dislike.
+// @version      1.2.0
+// @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
 // @homepageURL  https://github.com/RealBeepMcJeep/something-civitai-userjs
@@ -66,6 +66,8 @@
     'h3{color:#89dbca;font-size:13px;letter-spacing:.04em;margin:18px 0 5px}h3:first-child{margin-top:0}',
     '.next,.prev{position:absolute;top:48%;font-size:32px;background:#111722b8;line-height:1;padding:8px 13px}.next{right:14px}.prev{left:14px}main:has(aside:not([hidden])) .next{right:calc(min(390px,44vw) + 14px)}',
     'output{position:absolute;bottom:15%;left:50%;transform:translateX(-50%);max-width:90%;background:#202733;border:1px solid #728394;border-radius:10px;padding:10px 18px;box-shadow:0 4px 25px #0006;text-align:center}',
+    '#when{font-size:11px}#react [data-k="0"]{font-size:13px;min-height:39px}button[data-skip]{font-size:12px}button[data-skip][aria-pressed=true]::before{content:"✓ "}',
+    '#history{pointer-events:auto;background:#151922;color:#edf0f6;font:14px system-ui;border-radius:14px;border:1px solid #434b5c;width:min(740px,94vw);padding:0}#history::backdrop{background:#0009}#history .tablewrap{max-height:60vh;overflow:auto}#history table{width:100%;border-collapse:collapse}#history th{position:sticky;top:0;background:#242a36}#history td,#history th{padding:9px 12px;text-align:left;border-bottom:1px solid #ffffff13}#history a{color:#99e3d1}#history input{background:#252d3c;color:white;font:inherit;padding:8px;border:1px solid #51596a;border-radius:6px;max-width:165px}#history footer{flex-direction:row}#history button:disabled{opacity:.4}',
     '@media(max-width:720px){header,footer{padding:6px}button{padding:5px 8px}strong,small{display:none}#react button{padding:5px 9px}}',
   ].join('\n');
   const viewer = $('section'),
@@ -107,7 +109,6 @@
     origin,
     pointer,
     flashTimer,
-    loading,
     previewTimer,
     collectionBusy = false;
   let stamp = 0,
@@ -119,6 +120,265 @@
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => (out.hidden = true), 1900);
   };
+
+  // One pair of UTC millisecond timestamps per image. Partition writes so one
+  // visit never needs to rewrite the user's entire viewing history.
+  const bucketCount = 256;
+  const historyKey = (n) => 'views.' + n;
+  const buckets = new Map();
+  const pendingViews = new Map();
+  let flushTimer;
+  function times(id) {
+    const n = Number(id) % bucketCount;
+    if (!buckets.has(n)) buckets.set(n, GM_getValue(historyKey(n), {}));
+    const stored = buckets.get(n)[id] || [0, 0];
+    const pending = pendingViews.get(id);
+    return pending ? [Math.max(stored[0], pending[0]), Math.max(stored[1], pending[1])] : stored;
+  }
+  function record(id, field) {
+    const pair = pendingViews.get(id) || [0, 0];
+    pair[field] = Date.now();
+    pendingViews.set(id, pair);
+    if (!flushTimer) flushTimer = setTimeout(flushViews, 350);
+  }
+  function flushViews() {
+    clearTimeout(flushTimer);
+    flushTimer = 0;
+    const dirty = new Map();
+    for (const [id, pair] of pendingViews) {
+      const n = Number(id) % bucketCount;
+      if (!dirty.has(n)) dirty.set(n, GM_getValue(historyKey(n), {}));
+      const pack = dirty.get(n),
+        old = pack[id] || [0, 0];
+      pack[id] = [Math.max(old[0], pair[0]), Math.max(old[1], pair[1])];
+    }
+    for (const [n, pack] of dirty) {
+      GM_setValue(historyKey(n), pack);
+      buckets.set(n, pack);
+    }
+    pendingViews.clear();
+  }
+  const formatDate = new Intl.DateTimeFormat('en-US', {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+    hour12: true,
+  });
+  const when = (t) => (t ? formatDate.format(t) : '—');
+  function historyDialog() {
+    close();
+    pauseGrid();
+    flushViews();
+    const rows = [];
+    for (let n = 0; n < bucketCount; n++) {
+      const pack = GM_getValue(historyKey(n), {});
+      for (const [id, pair] of Object.entries(pack)) {
+        if (/^\d+$/.test(id)) rows.push([id, ...pair]);
+      }
+    }
+    rows.sort((a, b) => Math.max(b[1], b[2]) - Math.max(a[1], a[2]));
+    const dialog = document.createElement('dialog');
+    dialog.id = 'history';
+    dialog.innerHTML =
+      '<header><strong>VIEWING HISTORY</strong><input type="search" placeholder="Find image ID" aria-label="Find image ID"><button id="export">Export CSV</button><button id="done">Close</button></header><div class="tablewrap"><table><thead><tr><th>Image</th><th>Last in gallery</th><th>Last in Quickview</th></tr></thead><tbody></tbody></table></div><footer><button id="back">Previous</button><span></span><button id="more">Next</button></footer>';
+    ui.append(dialog);
+    let page = 0,
+      results = rows;
+    const size = 50;
+    function draw() {
+      const body = $('#history tbody');
+      body.replaceChildren();
+      for (const [id, g, v] of results.slice(page * size, (page + 1) * size)) {
+        const tr = body.insertRow(),
+          a = document.createElement('a');
+        a.rel = 'noopener noreferrer';
+        a.target = '_blank';
+        a.href = '/images/' + id;
+        a.textContent = '#' + id;
+        tr.insertCell().append(a);
+        tr.insertCell().textContent = when(g);
+        tr.insertCell().textContent = when(v);
+      }
+      $('#history footer span').textContent = results.length
+        ? page * size + 1 + '–' + Math.min((page + 1) * size, results.length) + ' of ' + results.length
+        : 'No matches';
+      $('#back').disabled = page === 0;
+      $('#more').disabled = (page + 1) * size >= results.length;
+      $('#history .tablewrap').scrollTop = 0;
+    }
+    $('#back').onclick = () => {
+      page--;
+      draw();
+    };
+    $('#more').onclick = () => {
+      page++;
+      draw();
+    };
+    $('#history input').oninput = (e) => {
+      const q = e.target.value.trim().replace(/^#/, '');
+      results = rows.filter(([id]) => id.includes(q));
+      page = 0;
+      draw();
+    };
+    $('#export').onclick = () => {
+      const iso = (t) => (t ? new Date(t).toISOString() : '');
+      const blob = new Blob(
+        [
+          'image_id,last_gallery_utc,last_quickview_utc\r\n',
+          rows.map(([id, g, v]) => [id, iso(g), iso(v)].join(',')).join('\r\n'),
+        ],
+        { type: 'text/csv' },
+      );
+      const link = document.createElement('a');
+      link.download = 'quickview-history.csv';
+      link.href = URL.createObjectURL(blob);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    };
+    $('#done').onclick = () => dialog.close();
+    dialog.onclose = () => {
+      dialog.remove();
+      resumeGrid();
+    };
+    draw();
+    dialog.showModal();
+  }
+
+  // A rendered thumbnail is not necessarily visible. Ignore background tabs,
+  // recycled nodes, media behind dialogs and the feed scrolling under Quickview.
+  const candidates = new Map();
+  function allowGrid() {
+    return !current && supported() && !document.hidden && !ui.querySelector('dialog[open]');
+  }
+  function visibleMedia(media, entry) {
+    if (!allowGrid() || !entry || hidden.has(entry.id) || !media.isConnected) return false;
+    const t = item(entry.link);
+    if (t?.id !== entry.id || !entry.link.contains(media)) return false;
+    if (media.tagName === 'IMG' && !media.naturalWidth) return false;
+    const r = media.getBoundingClientRect();
+    if (!r.width || !r.height || getComputedStyle(media).visibility !== 'visible') return false;
+    const x1 = Math.max(r.left, 0),
+      y1 = Math.max(r.top, 0);
+    const x2 = Math.min(r.right, innerWidth),
+      y2 = Math.min(r.bottom, innerHeight);
+    if (x2 <= x1 || y2 <= y1 || (x2 - x1) * (y2 - y1) < r.width * r.height * 0.5) return false;
+    const hit = document.elementFromPoint((x1 + x2) / 2, (y1 + y2) / 2);
+    return !!hit && t.root.contains(hit);
+  }
+  function stopViewing(media) {
+    const c = candidates.get(media);
+    if (!c) return;
+    clearTimeout(c.timer);
+    if (c.seen) record(c.id, 0);
+    candidates.delete(media);
+  }
+  function startViewing(media, entry) {
+    if (!allowGrid() || candidates.has(media) || !entry || hidden.has(entry.id)) return;
+    const candidate = { id: entry.id };
+    candidates.set(media, candidate);
+    candidate.timer = setTimeout(() => {
+      if (candidates.get(media) !== candidate) return;
+      if (!visibleMedia(media, entry) || nativeOverlay()) return stopViewing(media);
+      candidate.seen = true;
+      record(entry.id, 0);
+    }, 750);
+  }
+  const mediaEntries = new WeakMap();
+  const visibility = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting && e.intersectionRatio >= 0.5)
+          startViewing(e.target, mediaEntries.get(e.target));
+        else stopViewing(e.target);
+      }
+    },
+    { threshold: [0, 0.5] },
+  );
+  function untrack(entry) {
+    if (!entry?.media) return;
+    visibility.unobserve(entry.media);
+    stopViewing(entry.media);
+    mediaEntries.delete(entry.media);
+    entry.media = null;
+  }
+  function track(entry) {
+    const media = entry.link.querySelector('video') || entry.link.querySelector('img');
+    if (entry.media === media) return;
+    untrack(entry);
+    if (!media || hidden.has(entry.id)) return;
+    entry.media = media;
+    mediaEntries.set(media, entry);
+    if (allowGrid()) visibility.observe(media);
+  }
+  function pauseGrid() {
+    visibility.disconnect();
+    for (const media of candidates.keys()) stopViewing(media);
+    flushViews();
+  }
+  function resumeGrid() {
+    if (!allowGrid()) return;
+    for (const entry of tiles.values()) if (entry.media) visibility.observe(entry.media);
+  }
+  document.addEventListener(
+    'load',
+    (e) => {
+      if (mediaEntries.has(e.target) && allowGrid()) {
+        visibility.unobserve(e.target);
+        visibility.observe(e.target);
+      }
+    },
+    true,
+  );
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pauseGrid();
+    else {
+      buckets.clear();
+      resumeGrid();
+    }
+  });
+
+  const skip = { opened: false, gallery: false, reacted: false, ...GM_getValue('skip', {}) };
+  const skipLabels = { opened: 'Skip opened', gallery: 'Skip gallery', reacted: 'Skip reacted' };
+  const historyLine = document.createElement('small');
+  historyLine.id = 'when';
+  $('footer').append(historyLine);
+  for (const [key, label] of Object.entries(skipLabels)) {
+    const b = document.createElement('button');
+    b.dataset.skip = key;
+    b.textContent = label;
+    b.setAttribute('aria-pressed', String(skip[key]));
+    b.title = {
+      opened: 'Skip images previously opened in Quickview',
+      gallery: 'Skip thumbnails seen for at least 750 ms',
+      reacted: 'Skip your active Civitai reactions and local dislikes',
+    }[key];
+    b.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
+      toggleSkip(key);
+      viewer.focus({ preventScroll: true });
+    });
+    $('header').insertBefore(b, $('[data-k=f]'));
+  }
+  function toggleSkip(key) {
+    stamp++;
+    skip[key] = !skip[key];
+    GM_setValue('skip', { ...skip });
+    $('[data-skip="' + key + '"]').setAttribute('aria-pressed', String(skip[key]));
+    flash(skipLabels[key] + (skip[key] ? ' on' : ' off'));
+  }
+  function excluded(t) {
+    if (skip.opened || skip.gallery) {
+      const [gallery, opened] = times(t.id);
+      if ((skip.opened && opened) || (skip.gallery && gallery)) return true;
+    }
+    return skip.reacted && (dislikes.has(t.id) || LABELS.some((name) => pressed(badge(t, name))));
+  }
+  // Preserve the current image as an anchor even if it now matches a skip rule.
+  function neighbor(list, idx, dir) {
+    if (idx < 0) return;
+    for (let i = idx + dir; i >= 0 && i < list.length; i += dir) {
+      if (!excluded(list[i])) return list[i];
+    }
+  }
 
   function cardFor(link) {
     const root = link.closest(CARD);
@@ -210,6 +470,7 @@
         annotate(root, id);
         let entry = tiles.get(root);
         if (entry?.id !== id || entry.link !== a || entry.button.parentNode !== root) {
+          untrack(entry);
           entry?.button.remove();
           const button = document.createElement('button');
           button.type = 'button';
@@ -232,10 +493,13 @@
           entry = { button, link: a, id };
           tiles.set(root, entry);
         }
+        if (hidden.has(id)) untrack(entry);
+        else track(entry);
         entry.button.setAttribute('aria-pressed', String(dislikes.has(id)));
       }
     for (const [root, entry] of tiles) {
       if (active.has(root)) continue;
+      untrack(entry);
       entry.button.remove();
       root.removeAttribute('data-cq-tile');
       annotate(root, '');
@@ -248,6 +512,7 @@
     for (const id of saved) dislikes.add(id);
   }
   window.addEventListener('focus', () => {
+    buckets.clear();
     reloadDislikes();
     refreshMarks();
     syncButtons();
@@ -320,7 +585,7 @@
   async function react(t, index) {
     const name = LABELS[index],
       key = t.id + ':' + name;
-    if (busy.has(key) || !live(t)) return;
+    if (busy.has(key) || clearing.has(t.id) || !live(t)) return;
     busy.add(key);
     const wasViewer = !!current;
     const valid = () =>
@@ -358,22 +623,129 @@
     }
   }
 
-  // Same-origin read on explicit request only. Do not cache private metadata on disk.
+  const clearing = new Set();
+  const reset = document.createElement('button');
+  reset.dataset.k = '0';
+  reset.title = 'Clear my active Civitai reactions and local dislike (0)';
+  reset.innerHTML = '<kbd>0</kbd>Clear';
+  $('#react').append(reset);
+  async function clearReactions(t) {
+    if (!live(t) || clearing.has(t.id)) return;
+    const wasViewer = !!current;
+    const valid = () =>
+      live(t) &&
+      supported() &&
+      (wasViewer ? current?.link === t.link : !current && hovered()?.link === t.link);
+    if (!valid()) return;
+    clearing.add(t.id);
+    try {
+      reloadDislikes();
+      const local = dislikes.has(t.id);
+      if (local) toggle(dislikes, 'dislikes', t.id);
+      // Only existing, active reactions may be clicked. Never guess based on
+      // position or click a second time if the site rolls back a toggle.
+      const active = () => LABELS.filter((name) => pressed(badge(t, name)));
+      const blockedButton = (b) =>
+        b.disabled || b.getAttribute('aria-disabled') === 'true' || b.hasAttribute('data-disabled');
+      const updating = () => LABELS.some((name) => busy.has(t.id + ':' + name));
+      for (let i = 0; i < 40 && valid() && updating(); i++) await sleep(35);
+      if (!valid()) return;
+      if (updating()) return flash('Reaction still pending. Check the image before clearing.');
+      const selected = active();
+      let sent = 0;
+      for (const name of selected) {
+        if (!valid()) return;
+        const button = badge(t, name);
+        if (!button || !pressed(button) || blockedButton(button) || !t.root.contains(button)) continue;
+        button.click();
+        sent++;
+      }
+      if (!selected.length)
+        return flash((local ? 'Local dislike cleared' : 'No active reactions shown') + ' · #' + t.id);
+      if (!sent)
+        return flash(
+          'Civitai reactions unavailable · #' + t.id + (local ? ' · Local dislike cleared' : ''),
+        );
+      for (let i = 0; i < 60; i++) {
+        await sleep(50);
+        if (!valid()) return;
+        if (
+          !selected.some((name) => {
+            const b = badge(t, name);
+            return b && (pressed(b) || blockedButton(b));
+          })
+        )
+          break;
+      }
+      if (valid()) flash((active().length ? 'Some reactions remain' : 'Reactions cleared') + ' · #' + t.id);
+    } finally {
+      clearing.delete(t.id);
+    }
+  }
+
+  // Per-tab, bounded cache of successful responses with in-flight deduplication.
+  // Do not save prompts in the persistent viewing history.
+  const metadata = new Map(),
+    pendingMeta = new Map();
+  function resetMetadata() {
+    for (const { controller } of pendingMeta.values()) controller.abort();
+    pendingMeta.clear();
+    metadata.clear();
+  }
+  function generationData(id) {
+    const hit = metadata.get(id);
+    if (hit) {
+      metadata.delete(id);
+      if (hit.expires > Date.now()) {
+        metadata.set(id, hit);
+        return Promise.resolve(hit.data);
+      }
+    }
+    const pending = pendingMeta.get(id);
+    if (pending) return pending.promise;
+    if (pendingMeta.size >= 4) {
+      const [old, request] = pendingMeta.entries().next().value;
+      request.controller.abort();
+      pendingMeta.delete(old);
+    }
+    const controller = new AbortController();
+    const input = encodeURIComponent(JSON.stringify({ json: { id: Number(id), authed: true } }));
+    const timer = setTimeout(() => controller.abort(), 15000);
+    const promise = fetch(location.origin + '/api/trpc/image.getGenerationData?input=' + input, {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (!response.ok) throw Error('Metadata unavailable');
+        return response.json();
+      })
+      .then((reply) => {
+        if (controller.signal.aborted || reply?.error || !reply?.result)
+          throw Error('Metadata unavailable');
+        const payload = reply.result.data;
+        const data = payload && Object.hasOwn(payload, 'json') ? payload.json : payload;
+        if (data && typeof data === 'object') {
+          metadata.set(id, { data, expires: Date.now() + 30 * 60 * 1000 });
+          if (metadata.size > 128) metadata.delete(metadata.keys().next().value);
+        }
+        return data;
+      })
+      .finally(() => {
+        clearTimeout(timer);
+        if (pendingMeta.get(id)?.controller === controller) pendingMeta.delete(id);
+      });
+    pendingMeta.set(id, { controller, promise });
+    return promise;
+  }
+  let infoVersion = 0;
   async function generation(t) {
-    loading?.abort();
+    const version = ++infoVersion;
     if (info.hidden || !current) return;
-    const req = (loading = new AbortController());
     info.textContent = 'Loading generation data…';
     try {
-      const input = encodeURIComponent(JSON.stringify({ json: { id: Number(t.id), authed: true } }));
-      const response = await fetch(location.origin + '/api/trpc/image.getGenerationData?input=' + input, {
-        credentials: 'same-origin',
-        signal: req.signal,
-      });
-      if (!response.ok) throw Error('No data');
-      const reply = await response.json();
-      if (req.signal.aborted || current !== t) return;
-      const data = reply.result?.data?.json ?? reply.result?.data;
+      const data = await generationData(t.id);
+      if (version !== infoVersion || current !== t || info.hidden) return;
+
       const meta = data?.meta || {};
       info.replaceChildren();
       function row(label, value) {
@@ -410,7 +782,7 @@
         info.textContent = 'No generation details shared. Press Enter to open the image page.';
       info.scrollTop = 0;
     } catch {
-      if (!req.signal.aborted)
+      if (version === infoVersion && current === t && !info.hidden)
         info.textContent = 'Generation data unavailable. Press Enter to inspect the image page.';
     }
   }
@@ -483,6 +855,10 @@
   }
   function render(t) {
     current = t;
+    const [lastGrid, lastOpen] = times(t.id);
+    historyLine.textContent =
+      'Last in gallery  ' + when(lastGrid) + '   ·   Previously opened  ' + when(lastOpen);
+    record(t.id, 1);
     clearTimeout(previewTimer);
     stage.className = '';
     stage.querySelector('video')?.pause();
@@ -530,9 +906,10 @@
       const list = listing(t.group),
         idx = list.findIndex((a) => a.id === t.id);
       if (idx < 0) return;
-      for (const n of [1, -1, 2]) {
-        const neighbor = list[idx + n];
-        if (neighbor && !neighbor.video) prime(sharp(neighbor.src));
+      const next = neighbor(list, idx, 1);
+      const second = next && neighbor(list, list.indexOf(next), 1);
+      for (const card of [next, neighbor(list, idx, -1), second]) {
+        if (card && !card.video) prime(sharp(card.src));
       }
     }, 135);
   }
@@ -542,6 +919,7 @@
     lastURL = location.href;
     const el = scrollParent(t.root);
     origin = { el, top: el.scrollTop, left: el.scrollLeft, focus: document.activeElement };
+    pauseGrid();
     viewer.hidden = false;
     viewer.focus({ preventScroll: true });
     render(t);
@@ -551,7 +929,8 @@
     stamp++;
     current = null;
     clearTimeout(previewTimer);
-    loading?.abort();
+    infoVersion++;
+    flushViews();
     reactionWatch.disconnect();
     viewer.hidden = true;
     info.hidden = true;
@@ -565,6 +944,7 @@
       if (origin.focus?.isConnected) origin.focus.focus?.({ preventScroll: true });
     }
     origin = null;
+    resumeGrid();
   }
   // Follow the site's mounted cards, including masonry columns recycled during scrolling.
   function center(t) {
@@ -580,16 +960,32 @@
     if (!from) return;
     const token = ++stamp;
     let last = from;
+    // Move the search anchor through skipped cards so a whole screen of
+    // excluded thumbnails can scroll out and make room for new results.
+    const visited = new Set([from.id]);
+    const scroller = origin?.el || scrollParent(from.root);
+    const before = scroller.scrollTop;
+    const filtersActive = skip.opened || skip.gallery || skip.reacted;
     for (let i = 0; i < 26 && token === stamp; i++) {
       const list = listing(last.group);
       const idx = list.findIndex((t) => t.id === last.id);
       if (idx >= 0) last = list[idx];
-      const next = idx < 0 ? null : list[idx + dir];
+      const next = neighbor(list, idx, dir);
       if (next) {
         if (current) render(next);
         else open(next);
         center(next);
         return;
+      }
+      if (filtersActive && idx >= 0 && list[idx + dir]) {
+        const edge = dir > 0 ? list.at(-1) : list[0];
+        if (!visited.has(edge.id)) {
+          visited.add(edge.id);
+          last = edge;
+          center(last);
+          await sleep(110);
+          continue;
+        }
       }
       if (i === 0) center(last);
       if (i === 4 && dir > 0 && last.root.closest('[data-masonry-item]')) {
@@ -598,7 +994,16 @@
       }
       await sleep(60);
     }
-    if (token === stamp) flash(dir > 0 ? 'No next image loaded' : 'No previous image loaded');
+    if (token === stamp) {
+      if (filtersActive) scroller.scrollTo({ top: before, behavior: 'instant' });
+      flash(
+        filtersActive
+          ? 'No matching image loaded in that direction'
+          : dir > 0
+            ? 'No next image loaded'
+            : 'No previous image loaded',
+      );
+    }
   }
 
   function toggle(set, key, id) {
@@ -619,6 +1024,10 @@
       window.open(t.href, '_blank', 'noopener,noreferrer');
       return;
     }
+    if (k === '0') {
+      clearReactions(t);
+      return;
+    }
     if (k === '5') {
       reloadDislikes();
       toggle(dislikes, 'dislikes', t.id);
@@ -635,7 +1044,7 @@
       if (current && !hidden.has(t.id)) {
         const list = listing(t.group),
           i = list.findIndex((x) => x.id === t.id);
-        if (i >= 0) next = list[i + 1] || list[i - 1];
+        if (i >= 0) next = neighbor(list, i, 1) || neighbor(list, i, -1);
       }
       toggle(hidden, 'hidden', t.id);
       if (current && hidden.has(t.id)) {
@@ -683,7 +1092,12 @@
   }
   window.addEventListener('popstate', route);
   window.addEventListener('pageshow', route);
-  window.addEventListener('pagehide', () => close());
+  window.addEventListener('pagehide', () => {
+    close();
+    pauseGrid();
+    resetMetadata();
+  });
+  window.addEventListener('pageshow', resumeGrid);
   // pushState doesn't fire popstate, including when native filters change.
   setInterval(route, 500);
   window.addEventListener(
@@ -738,6 +1152,7 @@
     '3',
     '4',
     '5',
+    '0',
     'f',
     'h',
     'c',
@@ -835,7 +1250,11 @@
       row.append(a, del);
       dlg.append(row);
     }
-    dlg.onclose = () => dlg.remove();
+    dlg.onclose = () => {
+      dlg.remove();
+      resumeGrid();
+    };
+    pauseGrid();
     ui.append(dlg);
     dlg.showModal();
   }
@@ -852,4 +1271,8 @@
     reloadDislikes();
     library(dislikes, 'Local dislikes', 'dislikes');
   });
+  GM_registerMenuCommand('Quickview · Viewing history', historyDialog);
+  for (const [key, label] of Object.entries(skipLabels)) {
+    GM_registerMenuCommand('Quickview · Toggle ' + label.toLowerCase(), () => toggleSkip(key));
+  }
 })();

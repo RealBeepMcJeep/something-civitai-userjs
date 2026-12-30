@@ -19,6 +19,7 @@ The key bindings are the same on macOS and Windows. Sign in to Civitai on the do
 | Space | Open the hovered image or close the viewer |
 | J, →, ↓ | Next image |
 | K, ←, ↑ | Previous image |
+| 0 | Clear active Civitai image reactions and the local dislike |
 | 1 | Toggle 👍 Like |
 | 2 | Toggle ❤️ Heart |
 | 3 | Toggle 😂 Laugh |
@@ -32,6 +33,32 @@ The key bindings are the same on macOS and Windows. Sign in to Civitai on the do
 | Esc | Close the viewer and return to the original scroll position |
 
 Click a still image inside the viewer to switch between fit and zoom. Modified clicks remain available for the browser. The script ignores modified hotkeys, typing fields and held reaction keys. Use the Violentmonkey popup to list local favorites, review dislikes or restore hidden images.
+
+## Review a feed
+
+Use the three switches in the viewer header, or the corresponding commands in the Violentmonkey popup. They start off, work independently and remember their settings. Next and previous skip an image if **any** enabled rule matches. The same rules apply to nearby image preloads. A direct click or Space on a thumbnail always lets you review it, unless you hid it with H.
+
+| Switch | Which images it skips |
+| --- | --- |
+| Skip opened | Images you have opened in Quickview, including during this session |
+| Skip gallery | Images you saw as thumbnails, even if you never opened them |
+| Skip reacted | Images whose cards show one of your four active native reactions, or that have a local 👎 |
+
+For a first pass through a new model, try **Skip opened** and **Skip reacted** together. Enable **Skip gallery** if you also want to skip thumbnails you glanced at. That can include the grid you just opened the viewer from. The grid stays intact so you can go back to any tile. Disable **Skip opened** to go back through images you just reviewed using the arrow keys.
+
+Quickview checks the buttons Civitai currently shows. If you are signed out or reaction controls are hidden, the script may only see local dislikes. It does not fetch your account-wide reaction list.
+
+## Viewing history
+
+Open **Violentmonkey → Quickview · Viewing history** to find an image by ID, open its native page or export the full history as CSV. Each image has two separate timestamps. The display uses your browser’s local time and the CSV uses UTC. The viewer shows the last gallery sighting and the previous Quickview opening.
+
+- A gallery sighting requires at least half of the thumbnail in view for 750 ms. The script ignores background tabs, preloads and grid scrolling behind Quickview. Visibility is an estimate of what you saw.
+- Opening an image or stepping to it in Quickview records a viewer visit. Opening the native Civitai detail page separately does not.
+- History starts with version 1.2.0. It keeps the latest time for each surface. Only image IDs and timestamps are stored in the history. They persist in Violentmonkey across both Civitai domains within that browser profile, including if you change accounts.
+
+## Clearing reactions
+
+Press **0** while hovering a tile or viewing an image to remove the local dislike and click each active, enabled native reaction on that one image. This changes your signed-in Civitai reactions immediately. Favorites, hidden status, collections and history are preserved. If an update is still pending, wait for it to settle. Check the native card if Civitai reports a failure.
 
 ## Local dislikes
 
@@ -47,7 +74,7 @@ The script stores the image ID in Violentmonkey. It sends no dislike request to 
 - Button colors and messages reflect Civitai’s displayed state. Civitai can roll back a change if the server rejects it. Wait for a pending reaction to finish before toggling it again.
 - C closes the viewer at the selected card and opens the native menu. If the menu text changes, select the collection action manually. No destination is chosen automatically.
 - Local favorites, dislikes and hidden IDs are saved in this script’s Violentmonkey storage. They are shared by both domains in the same browser profile. They are independent of your Civitai account. No analytics, external runtime libraries or background uploads.
-- Generation data is requested on demand from the current Civitai domain. Changes to the site’s internal endpoint or permissions can make some metadata unavailable.
+- Generation data is requested when Info is open. Quickview shares pending requests and caches up to 128 successful responses per tab for 30 minutes, including across viewer closes. Reloading clears the cache. Failed requests can be retried by reopening Info. Quickview does not save prompts in persistent storage. Changes to the site’s internal endpoint or permissions can make some metadata unavailable.
 - On long feeds, Quickview scrolls the original page behind the viewer to bring more cards into view. If the site stops loading, close the viewer and scroll normally. On heavily changing feeds, returning to the same scroll offset may show different items.
 
 ## Updates and development
@@ -60,6 +87,7 @@ Run the isolated Firefox tests from this directory with Python and Playwright in
 python -m pip install playwright
 python -m playwright install firefox
 python test_quickview.py
+python test_review.py
 ```
 
 The tests use simulated pages, a local storage stub, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.

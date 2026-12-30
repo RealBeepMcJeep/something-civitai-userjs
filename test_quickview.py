@@ -154,7 +154,7 @@ def run(browser, domain, style):
     key('f')
     assert p.evaluate('marks.stars')==['1']
     key('5')
-    assert p.evaluate('marks')=={'stars':['1'],'dislikes':['1']}
+    assert p.evaluate('marks.stars')==['1'] and p.evaluate('marks.dislikes')==['1']
     key('5')
     assert p.evaluate('marks.stars')==['1']
     key('h')
