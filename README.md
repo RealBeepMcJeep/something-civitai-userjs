@@ -45,9 +45,15 @@ Hover a thumbnail and press **Enter**, or press **Enter** in the lightbox. The d
 
 Quickview reads the same-origin image page in the background with your existing session. It parses only the embedded page data and never mounts the fetched HTML. If the page defers generation details, Quickview requests them separately. It can also request creator stats and image tags. A prompt can appear before those finish. Rapid navigation briefly delays new lookups, and concurrent lookups for the same image share a request.
 
-Successful details can be reused for **24 hours**. The script keeps up to 128 entries in memory and up to 128 in Violentmonkey storage, including prompt text. Persistent entries are keyed by domain, signed-in account ID and image ID. If Quickview cannot match an account on the gallery and detail pages, caching is limited to the tab. Failed lookups, empty results and unusually large entries are not saved. Expired entries are ignored and replaced as cache buckets are reused.
+### Generation cache
 
-Choose **Violentmonkey → Quickview · Clear generation cache** to remove the stored details for both domains and clear the current tab’s memory cache. Reload other open tabs to discard their memory copies. History, reactions and local ratings are separate. Prompts are excluded from the history CSV.
+Starting with 1.4.0, successful lookups are saved in IndexedDB **without an expiration date or a record limit**. The 128-entry limit applies only to the tab’s memory. Opening an older image reads its snapshot from disk. A cache hit makes no new metadata requests. The browser may still download images and avatars as usual.
+
+Each snapshot includes the displayed prompts, parameters, resources, creator details, stats, rating and tags. Quickview stores no image files, page HTML or session cookies in this database. Check the snapshot date at the bottom of the panel. Counts, tags, resource names and prompt visibility can change. Use **↻** for a fresh lookup. If a refresh fails, the previous snapshot remains available on reopening. Failed and empty lookups do not create cache entries.
+
+- Records are scoped to this browser profile, domain and signed-in account. Existing 1.3 entries migrate when opened. If the account cannot be matched or storage is unavailable, the script can still keep a copy in this tab.
+- Site scripts share access to IndexedDB, so Quickview encrypts each record with Web Crypto and keeps the key material in Violentmonkey. As with any details you display on the site, the visible panel can be read by page scripts. Clearing browser site data, storage pressure or losing the userscript’s key can make entries unavailable.
+- **Violentmonkey → Quickview · Clear generation cache on [domain]** clears that domain’s stored snapshots across accounts and this tab’s memory. Run it on both sites to clear both databases. Reload any other open tabs to discard their memory copies. History, reactions and local ratings are separate. Prompts are excluded from the history CSV.
 
 ## Review a feed
 
@@ -103,7 +109,8 @@ python -m playwright install firefox
 python test_quickview.py
 python test_review.py
 python test_details.py
+python test_cache.py
 ```
 
-The tests use simulated pages, a local storage stub, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.
+The tests use simulated pages, real IndexedDB, a Violentmonkey storage stub, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.
 

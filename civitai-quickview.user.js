@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.3.0
+// @version      1.4.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -856,50 +856,178 @@
     return { data: d, owner: page.owner };
   }
 
-  // Small buckets keep writes bounded. Only projected display fields are saved.
+  // Keep a small working set in RAM. Disk records have no age or count cutoff.
   const metadata = new Map(),
     pendingMeta = new Map();
-  const bucket = (id) => 'details.v1.' + (id % 16);
   const cacheKey = (id) => [location.hostname, viewerAccount() || 'tab', id].join('/');
+  const legacyBucket = (i) => 'details.v1.' + (i % 16);
+  const secretName = 'details.keys.' + location.hostname;
+  let database,
+    storageWarning = false;
+
   function resetMetadata() {
     for (const { controller } of pendingMeta.values()) controller.abort();
     pendingMeta.clear();
     metadata.clear();
   }
-  function cached(id, key, refresh) {
-    const hit = metadata.get(key);
-    if (!refresh && hit?.expires > Date.now()) return hit.data;
-    metadata.delete(key);
-    if (!viewerAccount()) return;
-    try {
-      const rows = GM_getValue(bucket(id), []);
-      if (refresh) {
-        GM_setValue(
-          bucket(id),
-          rows.filter((r) => r.key !== key),
-        );
-        return;
-      }
-      return rows.find((r) => r.key === key && r.expires > Date.now())?.data;
-    } catch {
-      /* Storage may be disabled. */
-    }
+  function warnStorage() {
+    if (storageWarning) return;
+    storageWarning = true;
+    flash('Couldn’t save details to disk. Quickview will keep a copy in this tab.');
   }
-  function remember(id, key, { data, owner }) {
-    if (!hasDetails(data) || (owner && viewerAccount() && owner !== viewerAccount())) return data;
-    const entry = { key, data, expires: Date.now() + 86400000 };
-    if (JSON.stringify(entry).length > 65536) return data;
+  function openDetails() {
+    if (!database) {
+      database = new Promise((resolve, reject) => {
+        const request = indexedDB.open('civitai-quickview', 1);
+        let stopped = false;
+        const fail = () => {
+          stopped = true;
+          clearTimeout(timer);
+          reject(Error('Details database unavailable'));
+        };
+        const timer = setTimeout(fail, 3000);
+        request.onerror = request.onblocked = fail;
+        request.onupgradeneeded = () => request.result.createObjectStore('details');
+        request.onsuccess = () => {
+          clearTimeout(timer);
+          const db = request.result;
+          if (stopped) {
+            db.close();
+            return;
+          }
+          db.onversionchange = db.onclose = () => {
+            db.close();
+            database = null;
+          };
+          resolve(db);
+        };
+      }).catch((error) => {
+        database = null;
+        throw error;
+      });
+    }
+    return database;
+  }
+  async function transact(mode, operation, signal) {
+    const db = await openDetails();
+    if (signal?.aborted) throw Error('Cancelled');
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('details', mode);
+      tx.onabort = () => reject(tx.error || Error('Details transaction failed'));
+      const request = operation(tx.objectStore('details'));
+      tx.oncomplete = () => resolve(request.result);
+    });
+  }
+
+  // IndexedDB belongs to the site. Keep the secret in Violentmonkey and avoid
+  // leaving a readable list of image/account IDs or prompts in the database.
+  async function recordKeys(key) {
+    let material = GM_getValue(secretName, null);
+    if (!material) {
+      material = Array.from(crypto.getRandomValues(new Uint8Array(64)));
+      GM_setValue(secretName, material);
+    }
+    const bytes = new Uint8Array(material);
+    const mac = await crypto.subtle.importKey(
+      'raw',
+      bytes.slice(0, 32),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const index = await crypto.subtle.sign('HMAC', mac, new TextEncoder().encode(key));
+    const aes = await crypto.subtle.importKey('raw', bytes.slice(32), 'AES-GCM', false, [
+      'encrypt',
+      'decrypt',
+    ]);
+    return { index, aes };
+  }
+  async function saveRecord(key, entry, signal) {
+    const { index, aes } = await recordKeys(key);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const plain = new TextEncoder().encode(JSON.stringify(entry));
+    const bytes = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: index }, aes, plain);
+    await transact('readwrite', (store) => store.put({ iv, bytes }, index), signal);
+  }
+  async function readRecord(key, signal) {
+    const { index, aes } = await recordKeys(key);
+    const row = await transact('readonly', (store) => store.get(index), signal);
+    if (!row) return;
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: row.iv, additionalData: index },
+      aes,
+      row.bytes,
+    );
+    return JSON.parse(new TextDecoder().decode(plain));
+  }
+  function keepInTab(key, entry) {
+    metadata.delete(key);
     metadata.set(key, entry);
     if (metadata.size > 128) metadata.delete(metadata.keys().next().value);
+    return entry;
+  }
+  function removeLegacy(id, key) {
+    const bucket = legacyBucket(id);
+    const rows = GM_getValue(bucket, []);
+    if (rows.some((r) => r.key === key))
+      GM_setValue(
+        bucket,
+        rows.filter((r) => r.key !== key),
+      );
+  }
+  async function cached(id, key, signal) {
+    const hit = metadata.get(key);
+    if (hit) return keepInTab(key, hit);
+    if (!viewerAccount()) return;
+    try {
+      const entry = await readRecord(key, signal);
+      if (entry && !signal.aborted) return keepInTab(key, entry);
+    } catch {
+      /* A missing, damaged or inaccessible record is a cache miss. */
+    }
+    if (signal.aborted) return;
+    // Migrate a 1.3 snapshot on first use, even after its old expiration date.
+    const old = GM_getValue(legacyBucket(id), []).find((r) => r.key === key);
+    if (old && hasDetails(old.data)) {
+      const entry = { data: old.data, savedAt: old.expires - 86400000 };
+      try {
+        await saveRecord(key, entry, signal);
+        removeLegacy(id, key);
+      } catch {
+        if (!signal.aborted) warnStorage();
+      }
+      if (!signal.aborted) return keepInTab(key, entry);
+    }
+  }
+  async function loadDetails(id, key, task, refresh) {
+    const { signal } = task.controller;
+    if (!refresh) {
+      const entry = await cached(id, key, signal);
+      if (entry) return entry;
+    }
+    if (signal.aborted) throw Error('Cancelled');
+    const { data, owner } = await retrieve(Number(id), signal, (d) => {
+      task.partial = d;
+      task.preview(d);
+    });
+    const entry = { data, savedAt: Date.now() };
+    if (
+      signal.aborted ||
+      pendingMeta.get(key) !== task ||
+      !hasDetails(data) ||
+      (owner && viewerAccount() && owner !== viewerAccount())
+    )
+      return entry;
+    keepInTab(key, entry);
     if (owner && owner === viewerAccount()) {
       try {
-        const rows = GM_getValue(bucket(id), []).filter((r) => r.key !== key && r.expires > Date.now());
-        GM_setValue(bucket(id), [entry, ...rows.slice(0, 7)]);
+        await saveRecord(key, entry, signal);
+        removeLegacy(id, key);
       } catch {
-        /* Keep the memory copy if persistent storage is full. */
+        if (!signal.aborted) warnStorage();
       }
     }
-    return data;
+    return entry;
   }
   function generationData(id, refresh, preview) {
     const key = cacheKey(id);
@@ -909,8 +1037,6 @@
       if (pending.partial) preview(pending.partial);
       return pending.promise;
     }
-    const hit = cached(id, key, refresh);
-    if (hit) return Promise.resolve(hit);
     if (pendingMeta.size >= 4) {
       const [old, request] = pendingMeta.entries().next().value;
       request.controller.abort();
@@ -919,18 +1045,12 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     const task = { controller, preview };
-    const promise = retrieve(Number(id), controller.signal, (data) => {
-      task.partial = data;
-      task.preview(data);
-    })
-      .then((result) => (pendingMeta.get(key) === task ? remember(id, key, result) : result.data))
-      .finally(() => {
-        clearTimeout(timer);
-        if (pendingMeta.get(key)?.controller === controller) pendingMeta.delete(key);
-      });
-    task.promise = promise;
     pendingMeta.set(key, task);
-    return promise;
+    task.promise = loadDetails(id, key, task, refresh).finally(() => {
+      clearTimeout(timer);
+      if (pendingMeta.get(key) === task) pendingMeta.delete(key);
+    });
+    return task.promise;
   }
 
   $('style').textContent += `
@@ -1180,19 +1300,28 @@
       await sleep(135);
       if (stale()) return;
     }
-    let data, partial;
+    let data, partial, savedAt;
     try {
-      data = await generationData(t.id, refresh, (d) => {
+      ({ data, savedAt } = await generationData(t.id, refresh, (d) => {
         if (stale()) return;
         drawDetails(d);
         partial = d;
-      });
+      }));
     } catch (error) {
       data = { ...selectGeneration(), notice: failure(error.status) };
     }
     if (stale()) return;
     if (partial !== data) drawDetails(data);
     drawContext(data);
+    if (savedAt && hasDetails(data)) {
+      const stamp = add(
+        info,
+        'div',
+        'muted',
+        'Snapshot · ' + new Date(savedAt).toLocaleString() + ' · ↻ to refresh',
+      );
+      stamp.style.margin = '14px 4px';
+    }
   }
 
   // Leave the native collection chooser in charge of destination and confirmation.
@@ -1685,12 +1814,23 @@
   for (const [key, label] of Object.entries(skipLabels)) {
     GM_registerMenuCommand('Quickview · Toggle ' + label.toLowerCase(), () => toggleSkip(key));
   }
-  GM_registerMenuCommand('Quickview · Clear generation cache', () => {
+  GM_registerMenuCommand('Quickview · Clear generation cache on ' + location.hostname, async () => {
     resetMetadata();
-    for (let i = 0; i < 16; i++) GM_setValue(bucket(i), []);
     infoVersion++;
     info.replaceChildren();
     info.hidden = true;
-    flash('Generation cache cleared');
+    try {
+      for (let i = 0; i < 16; i++) {
+        const bucket = legacyBucket(i);
+        const rows = GM_getValue(bucket, []);
+        const keep = rows.filter((r) => !r.key.startsWith(location.hostname + '/'));
+        if (keep.length !== rows.length) GM_setValue(bucket, keep);
+      }
+      await transact('readwrite', (store) => store.clear());
+      storageWarning = false;
+      flash('Generation cache cleared on ' + location.hostname);
+    } catch {
+      flash('Couldn’t clear the disk cache. Check site storage permissions.');
+    }
   });
 })();

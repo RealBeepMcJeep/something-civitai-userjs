@@ -35,6 +35,8 @@ def check(browser, domain):
     origin = "https://civitai." + domain
     url = origin + ("/models/123/examples" if style == "model" else "/images?tags=123")
     viewer = 12
+    blocked = False
+    failed = False
     prompt = "Watercolor, late afternoon, " * 13 + "<img src=x onerror=alert(1)>"
     metadata = {
         "meta": {"prompt": prompt, "negativePrompt": "grain, noise", "workflow": "txt2img",
@@ -63,6 +65,8 @@ def check(browser, domain):
         assert r.request.method == "GET" and u.hostname == "civitai." + domain
         if u.path.startswith("/images/"):
             image_id = int(u.path.split("/")[-1])
+            if failed:
+                return r.fulfill(status=429, body="Slow down")
 
             def entry(key, data, i=image_id):
                 return {"queryKey": [["image", key], {"input": {"id": i}, "type": "query"}],
@@ -102,6 +106,8 @@ def check(browser, domain):
         saved = p.evaluate("window.marks || {}")
         p.goto(url)
         p.evaluate("v=>window.marks=v", saved)
+        if blocked:
+            p.evaluate("Object.defineProperty(window,'indexedDB',{get(){throw Error('blocked')}})")
         p.evaluate(SCRIPT)
         p.locator("#c1 img").hover()
         key("Enter")
@@ -142,17 +148,51 @@ def check(browser, domain):
     expect(box).to_contain_text("Watercolor, late")
     expect(box).to_contain_text("14.5K followers")
     assert len(requests) == 13
-    # Advancing the clock beyond the TTL forces a fresh load.
-    p.add_init_script("const stamp=Date.now(); Date.now=()=>stamp+86400001;")
+    # Even a year later, a cached snapshot makes zero detail requests.
+    p.add_init_script("const realNow=Date.now; Date.now=()=>realNow()+365*86400000;")
     visit()
     expect(box).to_contain_text("14.5K followers")
-    assert len(requests) == 16
+    expect(box).to_contain_text("Snapshot")
+    assert len(requests) == 13
+    # A rate-limited refresh must preserve the previous good snapshot.
+    failed = True
+    box.get_by_title("Refresh details").click()
+    expect(box).to_contain_text("rate limiting")
+    failed = False
+    visit()
+    expect(box).to_contain_text("Watercolor, late")
+    assert len(requests) == 14
     viewer = None
     visit()
     expect(box).to_contain_text("Sign in to")
-    assert len(requests) == 19 and "Watercolor, late" not in box.inner_text()
-    p.evaluate("menus.at(-1)()")
+    assert len(requests) == 17 and "Watercolor, late" not in box.inner_text()
     assert prompt not in str(p.evaluate("marks"))
+    p.evaluate("menus.at(-1)()")
+    expect(p.locator("#civitai-quickview output")).to_contain_text("cache cleared")
+    viewer = 13
+    visit()
+    expect(box).to_contain_text("14.5K followers")
+    assert len(requests) == 20
+    # Migrate a 1.3 record on access, then prove it survives a reload.
+    viewer = 14
+    p.evaluate("""() => marks['details.v1.1'] = [{
+        key:location.hostname+'/14/1',expires:Date.now()-5000,
+        data:{prompt:'Legacy prompt',resources:[],params:[],tags:[]}
+    }]""")
+    visit()
+    expect(box).to_contain_text("Legacy prompt")
+    assert p.evaluate("marks['details.v1.1']") == []
+    visit()
+    expect(box).to_contain_text("Legacy prompt")
+    assert len(requests) == 20
+    # Denied site storage must leave generation usable in memory.
+    blocked = True
+    visit()
+    expect(box).to_contain_text("14.5K followers")
+    key("i")
+    key("Enter")
+    expect(box).to_contain_text("Watercolor, late")
+    assert len(requests) == 23
     assert not errors, errors
     p.close()
     print("PASS details", domain)
