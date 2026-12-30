@@ -12,6 +12,14 @@ Review images in a Civitai feed without opening a detail page for every image. T
 
 The key bindings are the same on macOS and Windows. Sign in to Civitai on the domain you are using for generation data, Civitai reactions or collections. Local dislikes work signed out. No API key is required. Disable other scripts that replace the lightbox or intercept the same keys while using Quickview.
 
+## Compare model versions
+
+On model pages the native version buttons wrap onto new lines. Each pill shows the age since that version was published and its lifetime average downloads per day. Hover for the exact publication time and total downloads. The selected version’s rate also appears under **Details → Stats**. Use **Sort by downloads/day ↓** to bring higher averages to the front and **Restore Civitai order** to undo the sort. Sorting preserves your selection.
+
+- A pill reading **108d · ↓ 99.2/day** is 108 full days old and averages 99.2 downloads per day. Quickview divides the version’s lifetime downloads by the exact time since publication, including fractional days. This is a lifetime average, so it cannot tell you how many people downloaded the version yesterday.
+- An asterisk marks a release less than 24 hours old. Its rate uses the number downloaded so far to avoid projecting a whole day from a few minutes. Missing or hidden counts show a dash and sort last.
+- Quickview reads Civitai’s embedded model data when available. If you navigate from another page, it can fetch the model page and, if needed, request its version list. No per-version requests or simulated clicks are required.
+
 ## Controls
 
 | Key | Action |
@@ -83,6 +91,12 @@ For a first pass through a new model, try **Skip opened** and **Skip reacted** t
 
 Quickview checks the buttons Civitai currently shows. If you are signed out or reaction controls are hidden, the script may only see local dislikes. It does not fetch your account-wide reaction list.
 
+## What carries across domains
+
+With the same Quickview installation in one browser profile, both domains use the same Violentmonkey storage for gallery sightings, Quickview opening times, local dislikes, favorites, hidden images, skip switches and the Parallax server setting. Review records are keyed by image ID even when you switch accounts. Refocus or reload another open tab to pick up changes.
+
+Generation snapshots and saved Parallax hashes are separate by site and account. Native reactions come from the Civitai card in the current session. Quickview does not synchronize local history or ratings between computers.
+
 ## Viewing history
 
 Open **Violentmonkey → Quickview · Viewing history** to find an image by ID, open its native page or export the full history as CSV. Each image has two separate timestamps. The display uses your browser’s local time and the CSV uses UTC. The viewer shows the last gallery sighting and the previous Quickview opening.
@@ -125,6 +139,7 @@ python test_review.py
 python test_details.py
 python test_cache.py
 python test_parallax.py
+python test_versions.py
 ```
 
 The tests use simulated pages, real IndexedDB, simulated Violentmonkey storage and Parallax requests, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.

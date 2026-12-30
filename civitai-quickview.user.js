@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.5.0
+// @version      1.6.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -2157,8 +2157,292 @@
         getComputedStyle(el).visibility !== 'hidden',
     );
   }
+
+  // Version comparison. Only decorate the native buttons, retaining their
+  // handlers, active styling, availability indicators and download menus.
+  css.textContent += `
+    [data-cq-versions]{flex:1 1 auto!important;min-width:0!important;max-width:100%!important;height:auto!important;max-height:none!important;mask-image:none!important}
+    [data-cq-versions] .mantine-ScrollArea-viewport,
+    [data-cq-versions] .mantine-ScrollArea-viewport>div{display:block!important;width:100%!important;min-width:0!important;max-height:none!important;height:auto!important;overflow:visible!important;mask-image:none!important}
+    [data-cq-versions] .mantine-ScrollArea-scrollbar,[data-cq-versions] [class*="_leftArrow"],[data-cq-versions] [class*="_rightArrow"]{display:none!important}
+    [data-cq-version-list]{display:flex!important;flex-wrap:wrap!important;gap:5px!important;width:100%!important;align-items:stretch!important}
+    [data-cq-version-list]>div{min-width:0!important;max-width:100%!important}
+    [data-cq-version-list][data-cq-sorted]>div{order:var(--cq-position,99999)!important}
+    [data-cq-version-label]{display:flex!important;flex-direction:column!important;justify-content:center!important;align-items:flex-start!important;gap:2px!important;height:auto!important;min-height:43px!important;max-width:100%!important;padding:5px 9px!important}
+    [data-cq-version-label]>span{white-space:normal!important;overflow-wrap:anywhere;text-align:left;line-height:1.2!important}
+    [data-cq-version-label]::after{content:attr(data-cq-version-label);font:500 11.5px/1.2 "Arial Narrow","Roboto Condensed",system-ui,sans-serif;letter-spacing:-.025em;font-variant-numeric:tabular-nums;white-space:nowrap;opacity:.83}
+    [data-cq-tools]{display:flex;gap:12px;align-items:center;margin:0 0 7px;font:500 12px/1.35 system-ui,sans-serif}
+    [data-cq-tools]>span{opacity:.75}
+    [data-cq-tools] button{background:transparent;padding:1px 0;border:0;color:var(--mantine-color-blue-text,#66baff);cursor:pointer;font:inherit}
+    [data-cq-tools] button:hover{text-decoration:underline}
+    [data-cq-daily]{max-width:calc(100% - 70px)!important;min-width:0;display:flex!important;flex-wrap:wrap!important;justify-content:flex-end!important;row-gap:2px!important}
+    [data-cq-daily]::after{content:attr(data-cq-daily);display:block;flex:1 0 100%;text-align:right;color:var(--mantine-color-blue-text,#73c1ff);font:600 12px/1.35 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+  `;
+  const modelId = () => numericId(/^\/models\/(\d+)(?:\/|$)/.exec(location.pathname)?.[1]);
+  const versionName = (s) =>
+    String(s ?? '')
+      .trim()
+      .replace(/\s+/g, ' ');
+  const dailyFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+  let modelState, modelTimer;
+  function modelRows(data, id) {
+    if (+data?.id !== id || !Array.isArray(data.modelVersions)) return [];
+    return data.modelVersions
+      .filter((v) => numericId(v?.id) && v.name && (!v.modelId || +v.modelId === id))
+      .map((v) => {
+        const count = v.hiddenMetrics?.downloads
+          ? null
+          : (v.rank?.downloadCountAllTime ?? v.stats?.downloadCount);
+        return {
+          id: +v.id,
+          name: versionName(v.name),
+          published: Date.parse(v.publishedAt),
+          downloads: Number.isSafeInteger(count) && count >= 0 ? count : null,
+        };
+      });
+  }
+  function modelPayload(raw, id) {
+    if (!raw) return [];
+    try {
+      const props = JSON.parse(raw).props.pageProps;
+      if (props.id && +props.id !== id) return [];
+      for (const { queryKey: key, state } of pageQueries(props)) {
+        const method = Array.isArray(key?.[0]) ? key[0].join('.') : key?.[0];
+        if (method === 'model.getById' && +key[1]?.input?.id === id) return modelRows(state?.data, id);
+      }
+    } catch {
+      /* A deferred page may not include a query cache. */
+    }
+    return [];
+  }
+  async function getVersions(id, signal) {
+    let rows = modelPayload(document.getElementById('__NEXT_DATA__')?.textContent, id);
+    if (rows.length) return rows;
+    // After a client-side navigation Next's original script still describes
+    // the previous page. Read the new model once, never once per version.
+    try {
+      const html = await (await request(location.pathname, signal)).text();
+      const raw = html.match(/<script\b[^>]*\bid=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i)?.[1];
+      rows = modelPayload(raw, id);
+    } catch (error) {
+      if (error.status || signal.aborted) return [];
+    }
+    if (rows.length || signal.aborted) return rows;
+    return modelRows(await query('model.getById', { id, excludeTrainingData: true }, signal), id);
+  }
+  function versionMetrics(row, now) {
+    const days = (now - row.published) / 86400000;
+    if (!Number.isFinite(days) || days < 0) return { label: 'Age unknown · —/day', rate: null };
+    const age = days >= 1 ? Math.floor(days) + 'd' : days >= 1 / 24 ? Math.floor(days * 24) + 'h' : '<1h';
+    const date = new Date(row.published).toLocaleString();
+    if (row.downloads === null)
+      return {
+        label: age + ' · —/day',
+        rate: null,
+        title: 'Published ' + date + ' · Downloads unavailable',
+      };
+    const rate = row.downloads / Math.max(1, days);
+    const value = rate > 0 && rate < 0.05 ? '<0.1' : dailyFormat.format(rate);
+    const firstDay = days < 1;
+    return {
+      rate,
+      label: age + ' · ↓ ' + value + '/day' + (firstDay ? '*' : ''),
+      stats: value + ' downloads/day' + (firstDay ? ' · first day' : ''),
+      title:
+        'Published ' +
+        date +
+        ' · ' +
+        row.downloads.toLocaleString('en-US') +
+        ' downloads · ' +
+        (firstDay ? '* First 24 hours, total so far' : value + ' downloads/day since publication'),
+    };
+  }
+  const versionObserver = new MutationObserver(() => queueVersions());
+  function clearVersions() {
+    versionObserver.disconnect();
+    modelState?.controller.abort();
+    modelState?.tools?.remove();
+    for (const el of document.querySelectorAll('[data-cq-version-label]')) {
+      if (el.title === el.dataset.cqVersionTitle) el.removeAttribute('title');
+      delete el.dataset.cqVersionTitle;
+      delete el.dataset.cqVersionLabel;
+      el.parentElement?.style.removeProperty('--cq-position');
+    }
+    for (const el of document.querySelectorAll(
+      '[data-cq-versions],[data-cq-version-list],[data-cq-daily]',
+    )) {
+      delete el.dataset.cqVersions;
+      delete el.dataset.cqVersionList;
+      delete el.dataset.cqSorted;
+      delete el.dataset.cqDaily;
+    }
+    modelState = null;
+  }
+  function versionList(scope, rows) {
+    for (const vp of scope.querySelectorAll('.mantine-ScrollArea-viewport')) {
+      const explicit = vp.querySelector('[aria-label^="Scroll versions " i]');
+      for (const list of vp.querySelectorAll(':scope > div > div')) {
+        const entries = [];
+        for (const group of list.children) {
+          const button = group.querySelector(':scope > button');
+          if (button) entries.push({ group, button, name: versionName(button.textContent) });
+        }
+        if (entries.length && (explicit || entries.some((e) => rows.some((v) => v.name === e.name))))
+          return { vp, list, entries };
+      }
+    }
+  }
+  function renderVersions(state) {
+    const { id, rows } = state;
+    if (state !== modelState || modelId() !== id) return;
+    const scope =
+      document.querySelector('[data-tour="model:start"]') || document.querySelector('main') || document;
+    const bar = versionList(scope, rows);
+    const now = Date.now();
+    const values = rows.map((v) => ({ ...v, ...versionMetrics(v, now) }));
+    const order = values.filter((v) => v.rate != null).sort((a, b) => b.rate - a.rate);
+    const ranks = new Map(order.map((v, i) => [v.id, i]));
+    let active;
+    if (bar) {
+      const { vp, list, entries } = bar;
+      const root = vp.closest('.mantine-ScrollArea-root') || vp;
+      if (state.list !== list) {
+        versionObserver.disconnect();
+        state.tools?.remove();
+        state.tools = null;
+        state.list = list;
+        root.dataset.cqVersions = '';
+        list.dataset.cqVersionList = '';
+        vp.scrollLeft = 0;
+        versionObserver.observe(list, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['class', 'aria-selected', 'aria-pressed', 'data-active'],
+        });
+      }
+      const aligned =
+        entries.length === values.length && entries.every((e, i) => e.name === values[i].name);
+      for (const [i, { button, group, name }] of entries.entries()) {
+        const matches = aligned ? [values[i]] : values.filter((v) => v.name === name);
+        const version = matches.length === 1 ? matches[0] : null;
+        if (button.title === button.dataset.cqVersionTitle) button.removeAttribute('title');
+        delete button.dataset.cqVersionTitle;
+        if (!version) {
+          delete button.dataset.cqVersionLabel;
+          group.style.removeProperty('--cq-position');
+          continue;
+        }
+        button.dataset.cqVersionLabel = version.label;
+        if (version.title && !button.title) {
+          button.title = version.title;
+          button.dataset.cqVersionTitle = version.title;
+        }
+        group.style.setProperty('--cq-position', String(ranks.get(version.id) ?? 99999));
+        if (
+          button.matches(
+            '[class*="_filledBlue"],[aria-selected="true"],[aria-pressed="true"],[data-active="true"]',
+          )
+        )
+          active = version;
+      }
+      if (
+        entries.filter((e) => e.button.hasAttribute('data-cq-version-label')).length > 1 &&
+        order.length > 1
+      ) {
+        if (!state.tools?.isConnected) {
+          const tools = document.createElement('div');
+          tools.dataset.cqTools = '';
+          add(tools, 'span');
+          const toggle = add(tools, 'button');
+          toggle.type = 'button';
+          toggle.title = 'Lifetime average since publication. First-day counts use one day.';
+          toggle.onclick = () => {
+            state.sorted = !state.sorted;
+            renderVersions(state);
+          };
+          list.before(tools);
+          state.tools = tools;
+        }
+        state.tools.firstChild.textContent = entries.length + ' versions';
+        state.tools.lastChild.textContent = state.sorted
+          ? 'Restore Civitai order'
+          : 'Sort by downloads/day ↓';
+        list.toggleAttribute('data-cq-sorted', state.sorted);
+      } else if (state.tools) {
+        state.tools.remove();
+        state.tools = null;
+        list.removeAttribute('data-cq-sorted');
+      }
+    }
+    const linkedId = numericId(new URL(location.href).searchParams.get('modelVersionId'));
+    active ??= values.find((v) => v.id === linkedId);
+    for (const row of scope.querySelectorAll('[class*="_detailRow"]')) {
+      if (row.firstElementChild?.textContent.trim() !== 'Stats') continue;
+      const group = row.querySelector('svg.tabler-icon-download')?.parentElement?.parentElement;
+      if (!group || group === row) continue;
+      const review = row.parentElement?.querySelector('a[href*="/reviews?"][href*="modelVersionId="]');
+      const reviewed = review && numericId(new URL(review.href).searchParams.get('modelVersionId'));
+      const selected =
+        active ?? values.find((v) => v.id === reviewed) ?? (values.length === 1 ? values[0] : null);
+      if (selected?.stats) group.dataset.cqDaily = selected.stats;
+      else delete group.dataset.cqDaily;
+    }
+  }
+  function updateVersions() {
+    const id = modelId();
+    if (modelState && modelState.id !== id) clearVersions();
+    if (!id) return;
+    if (modelState) {
+      renderVersions(modelState);
+      return;
+    }
+    if (
+      !document.querySelector(
+        '[data-tour="model:start"],[aria-label^="Scroll versions " i],[class*="_detailsPanel"]',
+      )
+    )
+      return;
+    const state = (modelState = { id, rows: [], controller: new AbortController(), sorted: false });
+    renderVersions(state);
+    const timeout = setTimeout(() => state.controller.abort(), 15000);
+    getVersions(id, state.controller.signal)
+      .then((rows) => {
+        state.rows = rows;
+        renderVersions(state);
+      })
+      .catch(() => {
+        /* Keep the wrapped native list on unavailable models. */
+      })
+      .finally(() => clearTimeout(timeout));
+  }
+  function queueVersions() {
+    if (modelTimer) return;
+    modelTimer = setTimeout(() => {
+      modelTimer = 0;
+      updateVersions();
+    }, 75);
+  }
+  const versionTargets =
+    '[data-tour="model:start"],.mantine-ScrollArea-viewport,[class*="_detailRow"],[class*="_detailsPanel"],.tabler-icon-download';
+  const modelWatch = new MutationObserver((records) => {
+    if (modelTimer || !location.pathname.startsWith('/models/')) return;
+    if (
+      records.some((r) =>
+        [...r.addedNodes].some(
+          (el) => el.nodeType === 1 && (el.matches(versionTargets) || el.querySelector(versionTargets)),
+        ),
+      )
+    )
+      queueVersions();
+  });
+  modelWatch.observe(document.body, { childList: true, subtree: true });
+  queueVersions();
+
   function route() {
     if (location.href === lastURL) return;
+    queueVersions();
     lastURL = location.href;
     stamp++;
     if (current) close(false);
