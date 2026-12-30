@@ -46,7 +46,9 @@ Click a still image inside the viewer to switch between fit and zoom. Modified c
 
 ## Parallax image tags (optional)
 
-**Setup** — Open **Quickview settings → Parallax**. Enter your trusted Feature API address including its port. Use `http://127.0.0.1:22911` when it runs on this computer. On another computer, use the server’s reachable LAN address. Leave out paths, credentials and tokens. **Test connection** checks `GET /health` without sending an image or a hash. Choose **Save & enable** to apply the address and start lookups. Configure each browser profile separately.
+**Setup** — Open **Quickview settings → Parallax**. Enter the trusted **Feature API base URL**. Use `http://127.0.0.1:22911` for a local server, or include the full proxy prefix as in `https://parallax.example.org/api/feature`. Quickview strips trailing slashes. Leave out `/v1`, credentials, query strings and fragments.
+
+**Test connection** appends `/health` without sending an image or hash. A proxy at `/api/feature` receives `GET /api/feature/health` for this check and `POST /api/feature/v1/features/lookup` for a lookup. Uploads and resumable sessions use the same prefix. Choose **Save & enable** to apply the URL and start lookups. Configure each browser profile separately. Existing server settings remain valid.
 
 **Recovery** — A failed server connection pauses lookups and keeps the address for editing. Press **P** when paused to reopen settings. Correct the address, test it and choose **Save & enable**. You can also switch **Parallax lookups** off to cancel pending requests in this tab and keep the address, or choose **Forget server** to remove it. Reload other open tabs to apply the change everywhere.
 
@@ -57,7 +59,7 @@ Click a still image inside the viewer to switch between fit and zoom. Modified c
 - **Processing** — You can keep browsing. Pressing **P** on an already running job does not start a second upload. Submitted jobs can finish in the background while this tab stays open. The results appear on the corresponding image. After a timeout, use **↻** to look up the hash again.
 - **↻** checks the server without authorizing a new upload. **×** hides the panel. Press **P** on a ready result to show it again. Recent tag results are reused in the tab. The generation cache clear command also clears stored file hashes on this domain.
 
-**Network and privacy** — Parallax starts disabled. The cross-origin request grant and wildcard connection declaration support user-configured server names. The script requests original files from the Civitai image CDN and calls the origin you configure. It uses anonymous requests and expects the no-auth LAN API. Use a trusted network or HTTPS. Plain HTTP exposes traffic to network observers. Automatic lookups send the digest and tag options in the JSON body. Only an explicit **P** or button action can send image bytes. No embeddings are requested. JPEG, PNG, GIF and WebP are supported up to 100 MiB. Uploads over 1 MiB use resumable parts. The script does not persist the original image.
+**Network and privacy** — Parallax starts disabled. The cross-origin request grant and wildcard connection declaration support user-configured server names. The script requests original files from the Civitai image CDN and uses your configured base URL for Parallax requests. These requests are anonymous, so a proxy that requires browser login cookies will block them. Use a trusted network or HTTPS. Plain HTTP exposes traffic to network observers. Automatic lookups send the digest and tag options in the JSON body. Only an explicit **P** or button action can send image bytes. No embeddings are requested. JPEG, PNG, GIF and WebP are supported up to 100 MiB. Uploads over 1 MiB use resumable parts. The script does not persist the original image.
 
 ## Generation data
 

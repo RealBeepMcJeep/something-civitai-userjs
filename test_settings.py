@@ -26,7 +26,9 @@ def run(browser, domain):
         sent.push(o.url);
         const timer=setTimeout(()=>{
           if(o.url.includes('image.civitai.com'))o.onload({status:200,response:Uint8Array.from([255,216,255,42]).buffer});
-          else if(o.url.endsWith(':22911/health'))o.onload({status:200,response:new TextEncoder().encode(
+          else if(o.url==='http://127.0.0.1:22222/health')o.onload({status:503});
+          else if(o.url==='https://parallax.example.org/health')o.onload({status:200,response:new TextEncoder().encode('<html>').buffer});
+          else if(o.url==='https://parallax.example.org/api/feature/health')o.onload({status:200,response:new TextEncoder().encode(
               JSON.stringify({status:'ok',service:'feature-api'})).buffer});
           else o.onerror();
         },10);
@@ -87,18 +89,27 @@ def run(browser, domain):
     expect(dlg.locator("#serverStatus")).to_contain_text("Paused")
     field=dlg.locator("#endpoint")
     expect(field).to_have_value("http://127.0.0.1:22222")
-    field.fill("https://user:secret@localhost/path")
-    dlg.locator("#test").click()
-    expect(dlg.locator("#serverStatus")).to_contain_text("Leave out")
+    for invalid in ["https://user:secret@localhost/path", "https://localhost/path?q=1",
+                    "https://localhost/path#fragment", "ftp://localhost/path"]:
+        field.fill(invalid)
+        dlg.locator("#test").click()
+        expect(dlg.locator("#serverStatus")).to_contain_text("Leave out")
     assert p.evaluate("sent.length")==2
-    field.fill("http://127.0.0.1:22911")
+    for url, message in [("http://127.0.0.1:22222", "HTTP 503"),
+                         ("https://parallax.example.org", "HTTP 200")]:
+        field.fill(url)
+        dlg.locator("#test").click()
+        expect(dlg.locator("#serverStatus")).to_contain_text(message)
+    base="https://parallax.example.org/api/feature"
+    field.fill(base + "/")
     dlg.locator("#test").click()
     expect(dlg.locator("#serverStatus")).to_contain_text("reachable")
-    assert p.evaluate("sent.at(-1).endsWith('/health')")
+    assert p.evaluate("sent.at(-1)") == base + "/health"
     dlg.locator("#apply").click()
     expect(dlg.locator("#control [role=switch]")).to_have_attribute("aria-checked","true")
     dlg.locator("#control [role=switch]").click()
-    assert p.evaluate("!marks['parallax.enabled'] && marks['parallax.origin'].endsWith('22911')")
+    assert not p.evaluate("marks['parallax.enabled']")
+    assert p.evaluate("marks['parallax.origin']") == base
     dlg.locator("#forget").click()
     assert p.evaluate("marks['parallax.origin']===''")
     dlg.locator('[data-page=history]').click()

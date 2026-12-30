@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.7.0
+// @version      1.7.1
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -15,6 +15,7 @@
 // @grant        GM_xmlhttpRequest
 // @connect      localhost
 // @connect      127.0.0.1
+// @connect      parallax.ipfx.io
 // @connect      image.civitai.com
 // @connect      image.civitai.red
 // @connect      *
@@ -1365,35 +1366,30 @@
     pxJobs = new Map(),
     pxUploads = new Map();
 
+  // Retain the existing key so root-only addresses from earlier versions keep working.
   const pxSetting = 'parallax.origin';
   let pxSaved = GM_getValue(pxSetting, ''),
-    pxOrigin = GM_getValue('parallax.enabled', true) ? pxSaved : '',
+    pxBaseUrl = GM_getValue('parallax.enabled', true) ? pxSaved : '',
     pxPaused = !!GM_getValue('parallax.paused', false),
     pxActive,
     pxTimer;
-  function checkedOrigin(input) {
+  function checkedBaseUrl(input) {
     const url = new URL(input.trim());
-    if (
-      !/^https?:$/.test(url.protocol) ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      url.pathname !== '/'
-    )
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password || /[?#]/.test(url.href))
       throw Error();
-    return url.origin;
+    // Keep reverse-proxy prefixes. Endpoint paths are appended to this base.
+    return url.href.replace(/\/+$/, '');
   }
   function applyParallax(address, enabled, persist = true, paused = false) {
     stopParallax(true);
     pxUploads.clear();
     pxResults.clear();
     pxSaved = address;
-    pxOrigin = enabled ? address : '';
+    pxBaseUrl = enabled ? address : '';
     pxPaused = paused;
     if (persist) {
       GM_setValue(pxSetting, address);
-      GM_setValue('parallax.enabled', !!pxOrigin);
+      GM_setValue('parallax.enabled', !!pxBaseUrl);
       GM_setValue('parallax.paused', paused);
     }
     if (current) showParallax(current);
@@ -1429,7 +1425,7 @@
     return { url: u.href, key: ['parallax', cacheKey(t.id), parts[1], parts[2]].join('/') };
   }
   function pxCheck(job) {
-    if (job.cancel.signal.aborted || (!job.probe && job.origin !== pxOrigin)) throw Error('Cancelled');
+    if (job.cancel.signal.aborted || (!job.probe && job.baseUrl !== pxBaseUrl)) throw Error('Cancelled');
   }
   function pxRequest(job, url, method, headers, data, isImage = false) {
     pxCheck(job);
@@ -1491,7 +1487,7 @@
     for (let attempt = 0; ; attempt++) {
       let r;
       try {
-        r = await pxRequest(job, job.origin + '/v1/' + path, method, headers, data);
+        r = await pxRequest(job, job.baseUrl + '/v1/' + path, method, headers, data);
       } catch (error) {
         job.serverError = true;
         throw error;
@@ -1870,7 +1866,7 @@
   }
   function showParallax(t) {
     stopParallax();
-    if (!pxOrigin) {
+    if (!pxBaseUrl) {
       pxButton.textContent = pxPaused ? 'P · Paused' : 'P · Set up';
       pxButton.title = 'Open Parallax settings';
       return;
@@ -1882,7 +1878,7 @@
     }
     const job = (pxActive = pxJobs.get(source.key) || {
       ...source,
-      origin: pxOrigin,
+      baseUrl: pxBaseUrl,
       cancel: new AbortController(),
       status: 'Checking…',
     });
@@ -1893,7 +1889,7 @@
     pxTimer = setTimeout(() => startParallax(job), pxHashes.has(job.key) ? 0 : 160);
   }
   function parallaxKey(t) {
-    if (!pxOrigin) {
+    if (!pxBaseUrl) {
       openSettings('server');
       return;
     }
@@ -2765,7 +2761,7 @@
     }
     const saved = GM_getValue(pxSetting, '');
     const enabled = saved && GM_getValue('parallax.enabled', true);
-    if (saved !== pxSaved || !!enabled !== !!pxOrigin) applyParallax(saved, !!enabled, false);
+    if (saved !== pxSaved || !!enabled !== !!pxBaseUrl) applyParallax(saved, !!enabled, false);
     settingsRefresh?.();
   }
   function viewRecords(clear = -1) {
@@ -2927,11 +2923,11 @@
       </article>
       <article id="server">
         <div id="control"></div>
-        <label for="endpoint">Feature API address</label>
+        <label for="endpoint">Feature API base URL</label>
         <input id="endpoint" type="url" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:22911">
         <div class="line"><button id="test">Test connection</button><button id="apply" class="primary">Save &amp; enable</button><button id="forget" class="danger">Forget server</button></div>
         <div role="status" id="serverStatus"></div>
-        <p>Use a trusted address with its port. Loopback works only on the computer running Parallax. Test checks /health without sending an image or hash.</p>
+        <p>Include any port or proxy path, such as /api/feature. Leave off /v1. Test connection adds /health to this URL and sends no image or hash.</p>
         <p>When enabled, opening a still image downloads its original to check its SHA-256. Only P or Analyze can submit missing image bytes. Turning this off cancels Quickview’s pending requests.</p>
       </article>
       <div class="bottom"><span class="quiet space">Switches save immediately</span><button class="primary" id="done">Done</button></div>
@@ -2976,10 +2972,10 @@
     }
     function target() {
       try {
-        return checkedOrigin(field.value);
+        return checkedBaseUrl(field.value);
       } catch {
         report(
-          'Enter http:// or https:// and the host with its port. Leave out paths and credentials.',
+          'Enter an HTTP or HTTPS base URL. Leave out credentials, query strings and fragments.',
           true,
         );
         field.focus();
@@ -2998,7 +2994,7 @@
       'Parallax lookups',
       'Turn off to stop all Parallax requests and keep the saved address.',
       () => {
-        if (!pxOrigin) return enable();
+        if (!pxBaseUrl) return enable();
         cancelProbe();
         applyParallax(pxSaved, false);
         report('Off. No new lookups will run.');
@@ -3006,7 +3002,7 @@
     );
     settingsRefresh = () => {
       switches.forEach((sync) => sync());
-      setServer(pxOrigin);
+      setServer(pxBaseUrl);
       get('#forget').disabled = !pxSaved;
       if (pxPaused)
         report('Paused after a server error. Check the address, test it, then save to resume.', true);
@@ -3031,22 +3027,36 @@
       report('Checking the Feature API…');
       try {
         const r = await pxRequest(
-          { origin: address, cancel: check, probe: true },
+          { baseUrl: address, cancel: check, probe: true },
           address + '/health',
           'GET',
           {},
         );
         if (check.signal.aborted) return;
-        const data = JSON.parse(new TextDecoder().decode(r.response));
-        if (r.status !== 200 || data.status !== 'ok' || data.service !== 'feature-api') throw Error();
+        if (r.status !== 200)
+          return report(
+            'Health check returned HTTP ' + r.status + '. Check the proxy path and server.',
+            true,
+          );
+        let data;
+        try {
+          data = JSON.parse(new TextDecoder().decode(r.response));
+        } catch {
+          // A proxy may return an HTML login page or a fallback route with HTTP 200.
+        }
+        if (data?.status !== 'ok' || data?.service !== 'feature-api')
+          return report(
+            'HTTP 200, but the response did not identify a healthy Feature API. Check the proxy path and access settings.',
+            true,
+          );
         report(
           'Feature API is reachable. ' +
-            (address === pxOrigin ? 'Lookups are on.' : 'Use Save & enable to start lookups.'),
+            (address === pxBaseUrl ? 'Lookups are on.' : 'Use Save & enable to start lookups.'),
         );
       } catch {
         if (!check.signal.aborted)
           report(
-            'No healthy Feature API responded. Check the address, port and network permissions.',
+            'No healthy Feature API responded. Check the base URL, proxy path and network permissions.',
             true,
           );
       } finally {

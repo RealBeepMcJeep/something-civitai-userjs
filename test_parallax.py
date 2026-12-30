@@ -16,7 +16,8 @@ window.attempt = 0;
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async v=>window.copied=v}});
 window.GM_xmlhttpRequest = opts => {
   const {url,data,method,headers}=opts;
-  const path=new URL(url).pathname;
+  const image=url.startsWith('https://image.civitai.com/');
+  const path=image ? new URL(url).pathname : url.slice(expectedBase.length);
   const timer=setTimeout(()=>{
     try {
       const check=(b,msg)=>{if(!b)throw Error(msg)};
@@ -26,14 +27,14 @@ window.GM_xmlhttpRequest = opts => {
       const reply=(object,status=200)=>opts.onload({
         status,response:object instanceof ArrayBuffer?object:new TextEncoder().encode(JSON.stringify(object)).buffer
       });
-      if(url.startsWith('https://image.civitai.com/')){
+      if(image){
         check(method==='GET' && path.includes('/original=true/'),'original');
         const bytes=new Uint8Array(mode==='chunk'?1048580:32);
         bytes.set([255,216,255,Number(path.split('/')[2])]);
         reply(bytes.buffer);return;
       }
-      check(url.startsWith('http://127.0.0.1:22911/v1/'),'wrong API endpoint');
-      if(path.endsWith('/lookup')){
+      check(url.startsWith(expectedBase+'/v1/'),'wrong API endpoint');
+      if(path==='/v1/features/lookup'){
         const q=JSON.parse(data);
         check(method==='POST' && headers['Content-Type']==='application/json','lookup');
         check(q.tags.limit===50 && q.tags.minScore===0.35 && !q.vectors,'tag options');
@@ -67,7 +68,7 @@ window.GM_xmlhttpRequest = opts => {
         return reply({partSize:1048576,token:'example',sessionId:'mock-session'},201);
       }
       check(headers['x-session-token']==='example','session token');
-      if(path.endsWith('/content')){
+      if(path==='/v1/extract-sessions/mock-session/content'){
         check(method==='PUT' && headers['Content-Type']==='application/octet-stream','part');
         if(conflict){
           conflict=false;
@@ -77,8 +78,8 @@ window.GM_xmlhttpRequest = opts => {
         check(headers['Content-Range']==='bytes 1048576-1048579/1048580' && data.byteLength===4,'last range');
         return reply({state:'open',receivedBytes:1048580});
       }
-      if(path.endsWith('/mock-session') && method==='GET')return reply({state:'open',receivedBytes:1048576});
-      check(path.endsWith('/finalize') && method==='POST','finalize');
+      if(path==='/v1/extract-sessions/mock-session' && method==='GET')return reply({state:'open',receivedBytes:1048576});
+      check(path==='/v1/extract-sessions/mock-session/finalize' && method==='POST','finalize');
       uploaded=lastHash;
       return reply({state:'queued'},202);
     }catch(e){problems.push(String(e));opts.onerror()}
@@ -88,7 +89,7 @@ window.GM_xmlhttpRequest = opts => {
 """
 
 
-def check(browser, domain):
+def check(browser, domain, base):
     p = browser.new_page(viewport={"width": 1440, "height": 880})
     errors = []
     p.on("pageerror", lambda e: errors.append(str(e)))
@@ -108,8 +109,9 @@ def check(browser, domain):
     def init(mode, enabled=True, saved=None):
         p.goto(url)
         p.evaluate("v=>{mode=v[0];marks=v[1]}", [mode, saved or {}])
-        if enabled:
-            p.evaluate("marks['parallax.origin']='http://127.0.0.1:22911'")
+        p.evaluate("v=>window.expectedBase=v", base)
+        if enabled and saved is None:
+            p.evaluate("marks['parallax.origin']=expectedBase")
         p.evaluate(SCRIPT.replace("mode: 'closed'", "mode: 'open'"))
         p.locator("#c1 img").hover()
 
@@ -123,7 +125,9 @@ def check(browser, domain):
     p.wait_for_timeout(300)
     assert p.evaluate("log.length") == 0
     key("p")  # open settings without sending anything
+    p.locator("#preferences #endpoint").fill(base + "///")
     p.locator("#preferences #apply").click()
+    assert p.evaluate("marks['parallax.origin']") == base
     p.locator("#preferences #done").click()
     ready()
     assert p.evaluate("lastHash") == sha256(bytes([255,216,255,1])+bytes(28)).hexdigest()
@@ -171,13 +175,14 @@ def check(browser, domain):
     assert p.evaluate("log.filter(x=>x.endsWith('/extractions')).length") == 1
     assert not errors and not p.evaluate("problems")
     p.close()
-    print("PASS Parallax",domain,flush=True)
+    print("PASS Parallax", domain, base, flush=True)
 
 
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         firefox = playwright.firefox.launch()
         for site in ["com", "red"]:
-            check(firefox, site)
+            check(firefox, site, "http://127.0.0.1:22911")
+            check(firefox, site, "https://parallax.example.org/api/feature")
         firefox.close()
 
