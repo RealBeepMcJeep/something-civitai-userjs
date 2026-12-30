@@ -26,6 +26,7 @@ The key bindings are the same on macOS and Windows. Sign in to Civitai on the do
 | 4 | Toggle 😢 Cry |
 | 5 | Toggle 👎 Dislike locally on the hovered image or the image in the viewer |
 | I | Toggle generation data when available |
+| P | Configure Parallax on first use. Once configured, show tags or send a missing original for tagging |
 | C | Open Civitai’s collection chooser. Select a collection and confirm there |
 | F | Toggle a local favorite |
 | H | Hide locally and skip in navigation. Hover the hidden tile and press H again to restore it |
@@ -33,6 +34,19 @@ The key bindings are the same on macOS and Windows. Sign in to Civitai on the do
 | Esc | Close the viewer and return to the original scroll position |
 
 Click a still image inside the viewer to switch between fit and zoom. Modified clicks remain available for the browser. The script ignores modified hotkeys, typing fields and held reaction keys. Use the Violentmonkey popup to list local favorites, review dislikes or restore hidden images.
+
+## Parallax image tags (optional)
+
+**Setup** — Choose **Violentmonkey → Quickview · Configure Parallax**, or press **P** over an image. Enter the trusted Feature API origin with its port. Use `http://127.0.0.1:22911` when the server runs on this computer. On a second computer, use the server’s reachable LAN address instead of loopback. Enter only the origin, without a route, credentials or token. The setting lives in Violentmonkey. Configure each browser profile separately, reload other open Civitai tabs, and leave the setting blank to disable it.
+
+**Browsing** — Open a still image with Space or a click. Quickview requests the original file from Civitai, computes SHA-256 locally, and asks Parallax for existing results. Resizing and recompression change the hash, so a previously indexed preview may differ from the original. The first check can download a larger file than the preview. Signed-in viewers can reuse encrypted file hashes in IndexedDB. The script skips videos, blurred cards, unsupported CDN URLs and thumbnails you simply scroll past.
+
+- **Ready** — PixAI and WD appear on the left. Each bar shows a model score, with the highest scores first. Copy a list or expand the first 20 to see up to 50 tags per model at a minimum score of 0.35. Use **Enter** to view generation details alongside them.
+- **P · Analyze** — Press **P** or click the button to send a missing original. Pressing **P** directly over a gallery card opens it and authorizes submission if needed. The script checks the hash before uploading and follows existing jobs without resending the image.
+- **Processing** — You can keep browsing. Pressing **P** on an already running job does not start a second upload. Submitted jobs can finish in the background while this tab stays open. The results appear on the corresponding image. After a timeout, use **↻** to look up the hash again.
+- **↻** checks the server without authorizing a new upload. **×** hides the panel. Press **P** on a ready result to show it again. Recent tag results are reused in the tab. The generation cache clear command also clears stored file hashes on this domain.
+
+**Network and privacy** — Parallax starts disabled. The cross-origin request grant and wildcard connection declaration support user-configured server names. The script requests original files from the Civitai image CDN and calls the origin you configure. It uses anonymous requests and expects the no-auth LAN API. Use a trusted network or HTTPS. Plain HTTP exposes traffic to network observers. Automatic lookups send the digest and tag options in the JSON body. Only an explicit **P** or button action can send image bytes. No embeddings are requested. JPEG, PNG, GIF and WebP are supported up to 100 MiB. Uploads over 1 MiB use resumable parts. The script does not persist the original image.
 
 ## Generation data
 
@@ -110,7 +124,8 @@ python test_quickview.py
 python test_review.py
 python test_details.py
 python test_cache.py
+python test_parallax.py
 ```
 
-The tests use simulated pages, real IndexedDB, a Violentmonkey storage stub, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.
+The tests use simulated pages, real IndexedDB, simulated Violentmonkey storage and Parallax requests, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.
 

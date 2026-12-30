@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.4.0
-// @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images.
+// @version      1.5.0
+// @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
 // @homepageURL  https://github.com/RealBeepMcJeep/something-civitai-userjs
@@ -12,6 +12,12 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        GM_xmlhttpRequest
+// @connect      localhost
+// @connect      127.0.0.1
+// @connect      image.civitai.com
+// @connect      image.civitai.red
+// @connect      *
 // @inject-into  content
 // @run-at       document-idle
 // @noframes
@@ -47,7 +53,7 @@
   const ui = host.attachShadow({ mode: 'open' });
   document.body.append(host);
   ui.innerHTML =
-    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="stage"></div><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><button class="next" data-k="j" aria-label="Next (J or right)">›</button><aside hidden tabindex="0"></aside></main><footer><div id="react"></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
+    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><button class="next" data-k="j" aria-label="Next (J or right)">›</button><aside hidden tabindex="0"></aside></main><footer><div id="react"></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
   const $ = (s) => ui.querySelector(s);
   $('style').textContent = [
     ':host{color-scheme:dark}*{box-sizing:border-box} [hidden]{display:none!important}',
@@ -1324,6 +1330,534 @@
     }
   }
 
+  // Opt-in Parallax integration. The only upload intent comes from a trusted
+  // P shortcut or explicit viewer action, never a gallery observer or preload.
+  const pxModels = [
+    ['pixai-v1', 'PixAI'],
+    ['wd-eva02-v3', 'WD'],
+  ];
+  const pxMax = 100 * 1024 * 1024,
+    pxPart = 1024 * 1024;
+  const pxPanel = $('#parallax'),
+    pxButton = $('button[data-k="p"]');
+  const pxHashes = new Map(),
+    pxResults = new Map(),
+    pxJobs = new Map(),
+    pxUploads = new Map();
+  const pxSetting = 'parallax.origin';
+  let pxOrigin = GM_getValue(pxSetting, ''),
+    pxActive,
+    pxTimer;
+  function pxConfigure() {
+    const input = window.prompt(
+      'Parallax Feature API origin (trusted server only). Enables automatic original downloads and SHA-256 lookups for opened images. P sends missing files. Leave blank to disable.',
+      pxOrigin || 'http://127.0.0.1:22911',
+    );
+    if (input == null) return;
+    let origin = '';
+    if (input.trim()) {
+      try {
+        const url = new URL(input.trim());
+        if (
+          !/^https?:$/.test(url.protocol) ||
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          url.pathname !== '/'
+        )
+          throw Error();
+        origin = url.origin;
+      } catch {
+        window.alert('Enter the server origin only, including http:// or https:// and the port.');
+        return;
+      }
+    }
+    stopParallax(true);
+    pxResults.clear();
+    pxOrigin = origin;
+    GM_setValue(pxSetting, origin);
+    if (current) showParallax(current);
+    flash(origin ? 'Parallax lookup enabled · P sends missing images' : 'Parallax disabled');
+  }
+  function pxSource(t) {
+    if (t.video) return null;
+    const u = new URL(t.src);
+    if (!/^image\.civitai\.(com|red)$/.test(u.hostname) || u.username || u.password || u.port) return null;
+    const parts = u.pathname.split('/');
+    const supportedTransforms = parts[3]
+      ?.split(',')
+      .every((part) =>
+        /^(?:(?:width|height|quality)=\d+|(?:original|optimized|anim)=(?:true|false))$/i.test(part),
+      );
+    if (
+      !supportedTransforms ||
+      parts.length !== 5 ||
+      !/^[a-zA-Z0-9_-]+$/.test(parts[1]) ||
+      !/^[a-zA-Z0-9_-]+$/.test(parts[2]) ||
+      !parts[4] ||
+      /\.(?:mp4|mov|webm|m4v)$/i.test(parts[4])
+    )
+      return null;
+    parts[3] = 'original=true';
+    u.pathname = parts.join('/');
+    u.hash = '';
+    return { url: u.href, key: ['parallax', cacheKey(t.id), parts[1], parts[2]].join('/') };
+  }
+  function pxCheck(job) {
+    if (job.cancel.signal.aborted || job.origin !== pxOrigin) throw Error('Cancelled');
+  }
+  function pxRequest(job, url, method, headers, data, isImage = false) {
+    pxCheck(job);
+    return new Promise((resolve, reject) => {
+      const signal = job.cancel.signal;
+      let handle;
+      const abort = () => {
+        handle?.abort();
+        reject(Error('Cancelled'));
+      };
+      const done = (fn, value) => {
+        signal.removeEventListener('abort', abort);
+        fn(value);
+      };
+      const fail = () =>
+        done(
+          reject,
+          Error(
+            isImage
+              ? 'Original image unavailable'
+              : 'Cannot reach Parallax. Check the server and Violentmonkey permissions.',
+          ),
+        );
+      const limit = isImage ? pxMax : 2 * pxPart;
+      signal.addEventListener('abort', abort, { once: true });
+      handle = GM_xmlhttpRequest({
+        url,
+        method,
+        headers,
+        data,
+        anonymous: true,
+        responseType: 'arraybuffer',
+        timeout: isImage ? 60000 : 30000,
+        onprogress: (event) => {
+          if (event.loaded > limit || event.total > limit) {
+            done(reject, Error(isImage ? 'Original exceeds 100 MiB' : 'Parallax response too large'));
+            handle?.abort();
+          }
+        },
+        onerror: fail,
+        ontimeout: fail,
+        onabort: fail,
+        onload: (res) => {
+          if (!res.status) return fail();
+          if ((res.response?.byteLength || 0) > limit)
+            return done(
+              reject,
+              Error(isImage ? 'Original exceeds 100 MiB' : 'Parallax response too large'),
+            );
+          done(resolve, res);
+        },
+      });
+    });
+  }
+  async function pxApi(job, path, body, method = 'POST', extra = {}, type = 'application/json') {
+    const headers = { ...extra };
+    if (body !== undefined) headers['Content-Type'] = type;
+    const data = type === 'application/json' ? JSON.stringify(body) : body;
+    for (let attempt = 0; ; attempt++) {
+      const r = await pxRequest(job, job.origin + '/v1/' + path, method, headers, data);
+      let json;
+      try {
+        json = JSON.parse(new TextDecoder().decode(r.response));
+      } catch {}
+      if (r.status >= 200 && r.status < 300) {
+        if (!json || typeof json !== 'object') throw Error('Unexpected Parallax response');
+        return json;
+      }
+      if ([429, 503].includes(r.status) && attempt < 3) {
+        const header = /^retry-after:\s*(.+)$/im.exec(r.responseHeaders || '')?.[1]?.trim();
+        const ms = Number.isFinite(Number(header))
+          ? Number(header) * 1000
+          : Date.parse(header) - Date.now();
+        const delay = Math.max(1000 * 2 ** attempt, ms || 0, Number(json?.error?.retryAfterMs) || 0);
+        if (delay <= 30000) {
+          pxStatus(job, 'Server busy · retrying…');
+          await sleep(delay);
+          continue;
+        }
+      }
+      const reason = String(json?.error?.code || '')
+        .replace(/[^a-z0-9_-]/gi, '')
+        .slice(0, 50);
+      throw Object.assign(Error('Parallax HTTP ' + r.status + (reason ? ' · ' + reason : '')), {
+        status: r.status,
+      });
+    }
+  }
+  function pxMemo(map, key, value, limit) {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > limit) map.delete(map.keys().next().value);
+  }
+  async function pxDownload(job) {
+    pxStatus(job, 'Reading original…');
+    const r = await pxRequest(job, job.url, 'GET', {}, undefined, true);
+    if (r.status !== 200) throw Error('Original image HTTP ' + r.status);
+    const bytes = r.response;
+    const b = new Uint8Array(bytes);
+    const match = (...prefix) => prefix.every((x, i) => b[i] === x);
+    if (
+      !match(255, 216, 255) &&
+      !match(137, 80, 78, 71, 13, 10, 26, 10) &&
+      !match(71, 73, 70, 56, 55, 97) &&
+      !match(71, 73, 70, 56, 57, 97) &&
+      !(match(82, 73, 70, 70) && String.fromCharCode(...b.subarray(8, 12)) === 'WEBP')
+    )
+      throw Error('Expected a JPEG, PNG, GIF or WebP original');
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    pxCheck(job);
+    job.bytes = bytes;
+    job.sha = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('');
+    pxMemo(pxHashes, job.key, job.sha, 2048);
+    if (viewerAccount()) saveRecord(job.key, { sha: job.sha }, job.cancel.signal).catch(() => {});
+  }
+  async function pxHash(job) {
+    if (job.sha) return;
+    job.sha = pxHashes.get(job.key);
+    if (!job.sha && viewerAccount()) {
+      try {
+        const hit = await readRecord(job.key, job.cancel.signal);
+        if (/^[0-9a-f]{64}$/.test(hit?.sha)) job.sha = hit.sha;
+      } catch {
+        /* The original is sufficient when storage is unavailable. */
+      }
+    }
+    pxCheck(job);
+    if (!job.sha) await pxDownload(job);
+  }
+  async function pxUpload(job) {
+    const bytes = job.bytes,
+      total = bytes.byteLength;
+    const meta = { mediaKind: 'image', sha256: job.sha, byteLength: total };
+    pxStatus(job, 'Sending…');
+    if (total <= pxPart) {
+      const line = new TextEncoder().encode(JSON.stringify(meta) + '\n');
+      const payload = new Uint8Array(line.length + total);
+      payload.set(line);
+      payload.set(new Uint8Array(bytes), line.length);
+      await pxApi(job, 'extractions', payload.buffer, 'POST', {}, 'application/vnd.parallax.extract');
+      return;
+    }
+    const { sessionId, token, partSize } = await pxApi(job, 'extract-sessions', meta);
+    if (
+      !/^[a-z0-9_-]{1,128}$/i.test(sessionId || '') ||
+      typeof token !== 'string' ||
+      !token ||
+      !Number.isSafeInteger(partSize) ||
+      partSize <= 0
+    )
+      throw Error('Invalid upload session');
+    const path = 'extract-sessions/' + sessionId,
+      headers = { 'x-session-token': token };
+    let conflicts = 0,
+      offset = 0;
+    while (offset < total) {
+      const end = Math.min(total, offset + partSize);
+      pxStatus(job, 'Sending · ' + Math.floor((offset / total) * 100) + '%');
+      let status;
+      try {
+        status = await pxApi(
+          job,
+          path + '/content',
+          bytes.slice(offset, end),
+          'PUT',
+          { ...headers, 'Content-Range': 'bytes ' + offset + '-' + (end - 1) + '/' + total },
+          'application/octet-stream',
+        );
+        if (status.receivedBytes !== end) throw Error('Unexpected upload offset');
+      } catch (error) {
+        if (error.status !== 409 || ++conflicts > 3) throw error;
+        status = await pxApi(job, path, undefined, 'GET', headers);
+      }
+      if (status.state === 'queued') return;
+      if (
+        status.state !== 'open' ||
+        !Number.isSafeInteger(status.receivedBytes) ||
+        status.receivedBytes < 0 ||
+        status.receivedBytes > total
+      )
+        throw Error('Upload session interrupted');
+      offset = status.receivedBytes;
+    }
+    const result = await pxApi(job, path + '/finalize', undefined, 'POST', headers);
+    if (result.state !== 'queued') throw Error('Parallax could not queue this image');
+  }
+  async function pxLookup(job) {
+    const response = await pxApi(job, 'features/lookup', {
+      sha256: [job.sha],
+      tags: { minScore: 0.35, limit: 50 },
+    });
+    const result = response.results?.find((r) => r.sha256 === job.sha);
+    if (!result?.models) throw Error('Unexpected Parallax lookup response');
+    if (result.validation === 'invalid') throw Error('Parallax rejected this image');
+    const offered = pxModels.map(([id]) => result.models[id]).filter(Boolean);
+    if (!offered.length) throw Error('Neither tagger is available');
+    if (
+      offered.some(
+        (m) =>
+          !['ready', 'failed', 'pending', 'missing'].includes(m.status) ||
+          (m.status === 'ready' && !Array.isArray(m.tags)),
+      )
+    )
+      throw Error('Unexpected tagger response');
+    job.models = result.models;
+    return {
+      pending: offered.some((m) => m.status === 'pending'),
+      missing: offered.some(
+        (m) => m.status === 'missing' || (m.status === 'failed' && m.reason === 'resubmit'),
+      ),
+      terminal: offered.find((m) => m.status === 'failed' && m.reason !== 'resubmit'),
+      ready: offered.every((m) => m.status === 'ready'),
+    };
+  }
+  async function pxRun(job, refresh) {
+    await pxHash(job);
+    pxCheck(job);
+    if (refresh) pxResults.delete(job.sha);
+    const existing = pxResults.get(job.sha);
+    if (existing && !refresh) {
+      job.models = existing;
+      pxStatus(job, 'Ready');
+      return;
+    }
+    let interval = 500,
+      deadline = Date.now() + 100000,
+      sent = false;
+    pxStatus(job, 'Looking up…');
+    while (true) {
+      pxCheck(job);
+      const state = await pxLookup(job);
+      pxCheck(job);
+      if (state.ready) {
+        pxMemo(pxResults, job.sha, job.models, 128);
+        pxStatus(job, 'Ready');
+        return;
+      }
+      if (state.terminal && !state.pending) {
+        pxStatus(job, 'Failed · ' + state.terminal.reason);
+        return;
+      }
+      if (!state.pending && state.missing && !sent) {
+        if (!job.requested) {
+          job.missing = true;
+          pxStatus(job, 'Not indexed');
+          return;
+        }
+        if (!job.bytes) {
+          const previous = job.sha;
+          await pxDownload(job);
+          if (job.sha !== previous) {
+            job.models = null;
+            continue;
+          }
+        }
+        // A second card with the same file can join an upload in progress.
+        let upload = pxUploads.get(job.sha);
+        if (!upload) {
+          upload = pxUpload(job).finally(() => pxUploads.delete(job.sha));
+          pxUploads.set(job.sha, upload);
+        }
+        await upload;
+        sent = true;
+        deadline = Date.now() + 100000;
+      }
+      job.bytes = null;
+      if (Date.now() >= deadline) throw Error('Still processing · retry lookup');
+      pxStatus(job, 'Processing…');
+      await sleep(interval);
+      interval = Math.min(2000, interval * 1.5);
+    }
+  }
+
+  $('style').textContent += `
+    #parallax{flex:0 0 min(300px,29vw);min-width:0;overflow:auto;overscroll-behavior:contain;background:#111315;padding:0 12px 16px;scrollbar-width:thin;user-select:text}
+    main:has(#parallax:not([hidden])) .prev{left:calc(min(300px,29vw) + 12px)}
+    #parallax .px-top{display:flex;align-items:center;position:sticky;top:0;padding:12px 0 8px;background:#111315;z-index:1;gap:5px}
+    #parallax .px-top b{margin-right:auto;font-size:15px}
+    #parallax button{font-size:12px;padding:4px 7px}
+    #parallax .px-note{color:#b2bac6;font-size:12px;overflow-wrap:anywhere;margin-bottom:6px}
+    #parallax .px-model{--accent:#86d7e6;--fill:#21373d}
+    #parallax .wd{--accent:#cfb7e8;--fill:#37323f}
+    #parallax .px-title{display:flex;align-items:center;justify-content:space-between;color:var(--accent);margin:17px 0 8px;padding-bottom:8px;border-bottom:1px solid #ffffff25;font-size:16px;font-weight:650}
+    #parallax .px-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:27px;margin:3px 0;padding:4px 7px;border-radius:4px;background:linear-gradient(to right,var(--fill) var(--score),#17191c var(--score));font-size:13px;color:#e1e2e6}
+    #parallax .px-bar span{overflow-wrap:anywhere}
+    #parallax .px-bar b{font-variant-numeric:tabular-nums;font-weight:500}
+    #parallax .more{margin-top:5px;color:var(--accent)}
+    [data-k=p].px-hit{border-color:#508991;color:#99dfe9;background:#20373e}
+    @media(max-width:860px){main:has(#parallax:not([hidden])) aside:not([hidden]){position:absolute;right:0;top:0;bottom:0;z-index:2}#parallax .px-top{flex-wrap:wrap}}
+  `;
+  function drawParallax(job) {
+    if (job !== pxActive) return;
+    const ready = pxModels.some(([key]) => job.models?.[key]?.status === 'ready');
+    pxButton.classList.toggle('px-hit', ready);
+    pxButton.textContent = job.status.startsWith('Failed')
+      ? 'P · Failed'
+      : job.missing
+        ? 'P · Analyze'
+        : ready
+          ? 'P · Tags'
+          : job.error
+            ? 'P · Retry'
+            : job.status === 'Reading original…'
+              ? 'P · Hashing…'
+              : 'P · ' + job.status;
+    pxButton.title = job.missing ? 'Send original to Parallax for tagging (P)' : job.status;
+    const show =
+      !job.collapsed &&
+      (ready ||
+        job.requested ||
+        job.error ||
+        job.status === 'Processing…' ||
+        job.status.startsWith('Failed'));
+    pxPanel.hidden = !show;
+    if (!show) return;
+    if (!pxPanel.firstChild) {
+      pxPanel.scrollTop = 0;
+      const title = add(pxPanel, 'div', 'px-top');
+      add(title, 'b', '', 'Parallax');
+      action(title, '↻', 'Refresh Parallax lookup', () => startParallax(job, false, true));
+      action(title, '×', 'Hide Parallax tags', () => {
+        job.collapsed = true;
+        pxPanel.hidden = true;
+        viewer.focus();
+      });
+      add(pxPanel, 'div', 'px-note');
+      add(pxPanel, 'div', 'px-scores');
+    }
+    pxPanel.querySelector('.px-note').textContent =
+      job.error ||
+      (job.status === 'Ready'
+        ? 'Original · score ≥ 0.35'
+        : job.missing
+          ? 'Missing tags · P to analyze'
+          : job.status);
+    const scores = pxPanel.querySelector('.px-scores');
+    const signature = JSON.stringify(job.models || {});
+    if (job.lastDraw === signature && scores.childElementCount) return;
+    job.lastDraw = signature;
+    scores.replaceChildren();
+    for (const [id, label] of pxModels) {
+      const m = job.models?.[id];
+      if (!m) continue;
+      const block = add(scores, 'div', 'px-model' + (label === 'WD' ? ' wd' : ''));
+      const heading = add(block, 'div', 'px-title', label);
+      if (m.status !== 'ready') {
+        add(block, 'div', 'px-note', m.reason || m.status);
+        continue;
+      }
+      const tags = m.tags
+        .filter(
+          (x) => typeof x?.tag === 'string' && Number.isFinite(x.score) && x.score >= 0 && x.score <= 1,
+        )
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 50);
+      if (!tags.length) {
+        add(block, 'div', 'px-note', 'No tags above threshold');
+        continue;
+      }
+      copy(heading, label + ' tags', tags.map((x) => x.tag).join(', '));
+      expandable(block, tags, 20, ({ tag, score }, container) => {
+        const row = add(container || block, 'div', 'px-bar');
+        row.style.setProperty('--score', score * 100 + '%');
+        add(row, 'span', '', tag);
+        add(row, 'b', '', score.toFixed(3));
+      });
+    }
+  }
+  function pxStatus(job, message) {
+    job.status = message;
+    drawParallax(job);
+  }
+  function startParallax(job, send = false, refresh = false) {
+    if (job !== pxActive) return;
+    job.collapsed = false;
+    if (send && (job.running || job.status !== 'Ready')) job.requested = true;
+    if (job.running) {
+      drawParallax(job);
+      return;
+    }
+    clearTimeout(pxTimer);
+    if (job.status === 'Ready' && !refresh) {
+      drawParallax(job);
+      return;
+    }
+    job.error = null;
+    job.missing = false;
+    job.running = true;
+    pxJobs.set(job.key, job);
+    pxStatus(job, 'Checking…');
+    pxRun(job, refresh)
+      .catch((error) => {
+        if (job.cancel.signal.aborted) return;
+        job.error = error.message || 'Parallax failed';
+        pxStatus(job, 'Retry');
+      })
+      .finally(() => {
+        job.running = false;
+        job.requested = false;
+        if (!job.missing || job !== pxActive) job.bytes = null;
+        if (pxJobs.get(job.key) === job) pxJobs.delete(job.key);
+      });
+  }
+  function stopParallax(all = false) {
+    clearTimeout(pxTimer);
+    if (all) {
+      for (const job of pxJobs.values()) job.cancel.abort();
+      pxJobs.clear();
+    }
+    if (pxActive && !pxActive.requested) {
+      pxActive.cancel.abort();
+      pxActive.bytes = null;
+      pxJobs.delete(pxActive.key);
+    }
+    pxActive = null;
+    pxPanel.hidden = true;
+    pxPanel.replaceChildren();
+    pxButton.classList.remove('px-hit');
+    pxButton.textContent = 'P · Tags';
+    pxButton.title = 'Parallax tags (P)';
+  }
+  function showParallax(t) {
+    stopParallax();
+    if (!pxOrigin) return;
+    const source = pxSource(t);
+    if (!source) {
+      pxButton.title = 'Parallax requires an unblurred Civitai still image';
+      return;
+    }
+    const job = (pxActive = pxJobs.get(source.key) || {
+      ...source,
+      origin: pxOrigin,
+      cancel: new AbortController(),
+      status: 'Checking…',
+    });
+    if (job.running) {
+      drawParallax(job);
+      return;
+    }
+    pxTimer = setTimeout(() => startParallax(job), pxHashes.has(job.key) ? 0 : 160);
+  }
+  function parallaxKey(t) {
+    if (!pxOrigin) {
+      pxConfigure();
+      return;
+    }
+    if (!pxSource(t)) return flash('Parallax needs a supported Civitai still image.');
+    if (!current) open(t);
+    if (!pxActive || current !== t) return;
+    startParallax(pxActive, true);
+  }
+
   // Leave the native collection chooser in charge of destination and confirmation.
   async function collection(t) {
     if (collectionBusy || !live(t)) return;
@@ -1438,6 +1972,7 @@
     });
     syncButtons();
     generation(t, false, true);
+    showParallax(t);
     previewTimer = setTimeout(() => {
       if (current !== t || navigator.connection?.saveData) return;
       const list = listing(t.group),
@@ -1465,6 +2000,7 @@
     if (!current) return;
     stamp++;
     current = null;
+    stopParallax();
     clearTimeout(previewTimer);
     infoVersion++;
     flushViews();
@@ -1598,6 +2134,7 @@
       return;
     }
     if (!live(t)) return flash('Card no longer loaded. Close and reopen it.');
+    if (k === 'p') return parallaxKey(t);
     if (k === 'c') {
       collection(t);
       return;
@@ -1632,6 +2169,7 @@
   window.addEventListener('pagehide', () => {
     close();
     pauseGrid();
+    stopParallax(true);
     resetMetadata();
   });
   window.addEventListener('pageshow', resumeGrid);
@@ -1693,6 +2231,7 @@
     'f',
     'h',
     'c',
+    'p',
     'i',
   ]);
   window.addEventListener(
@@ -1712,7 +2251,9 @@
       if (!supported() || e.target.closest?.(blocked) || e.target.isContentEditable) return;
       if (current && e.key === 'Tab') {
         const order = [
-          ...ui.querySelectorAll('button:not(:disabled),aside:not([hidden]),aside a[href]'),
+          ...ui.querySelectorAll(
+            'button:not(:disabled),aside:not([hidden]),aside a[href],#parallax:not([hidden])',
+          ),
         ].filter((el) => el.getClientRects().length);
         let i = order.indexOf(ui.activeElement);
         if (i < 0) i = e.shiftKey ? 0 : -1;
@@ -1753,7 +2294,12 @@
   viewer.addEventListener(
     'wheel',
     (e) => {
-      if (!info.contains(e.target) && !stage.classList.contains('expanded') && !e.ctrlKey)
+      if (
+        !info.contains(e.target) &&
+        !pxPanel.contains(e.target) &&
+        !stage.classList.contains('expanded') &&
+        !e.ctrlKey
+      )
         e.preventDefault();
     },
     { passive: false },
@@ -1814,8 +2360,12 @@
   for (const [key, label] of Object.entries(skipLabels)) {
     GM_registerMenuCommand('Quickview · Toggle ' + label.toLowerCase(), () => toggleSkip(key));
   }
+  GM_registerMenuCommand('Quickview · Configure Parallax', pxConfigure);
   GM_registerMenuCommand('Quickview · Clear generation cache on ' + location.hostname, async () => {
     resetMetadata();
+    stopParallax(true);
+    pxHashes.clear();
+    pxResults.clear();
     infoVersion++;
     info.replaceChildren();
     info.hidden = true;
