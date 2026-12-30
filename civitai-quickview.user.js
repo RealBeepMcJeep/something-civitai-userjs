@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.8.0
+// @version      1.9.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -9,6 +9,7 @@
 // @supportURL   https://github.com/RealBeepMcJeep/something-civitai-userjs/issues
 // @updateURL    https://raw.githubusercontent.com/RealBeepMcJeep/something-civitai-userjs/main/civitai-quickview.user.js
 // @downloadURL  https://raw.githubusercontent.com/RealBeepMcJeep/something-civitai-userjs/main/civitai-quickview.user.js
+// @grant        GM_setClipboard
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
@@ -54,12 +55,12 @@
   const ui = host.attachShadow({ mode: 'open' });
   document.body.append(host);
   ui.innerHTML =
-    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="position" aria-live="polite" aria-atomic="true"></span><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><button class="next" data-k="j" aria-label="Next (J or right)">›</button><aside hidden tabindex="0"></aside></main><footer><div id="react"></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
+    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="position" aria-live="polite" aria-atomic="true"></span><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><aside hidden tabindex="0"></aside></main><footer><div id="actions"><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><div id="react"></div><button class="next" data-k="j" aria-label="Next (J or right)">›</button><button data-k="prompt" title="Copy the full positive prompt">Copy prompt</button></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
   const $ = (s) => ui.querySelector(s);
   $('style').textContent = [
     ':host{color-scheme:dark}*{box-sizing:border-box} [hidden]{display:none!important}',
     'section,output{font:14px/1.4 system-ui,sans-serif;color:#edf0f6}',
-    'section{position:absolute;inset:0;pointer-events:auto;background:#080a0efc;display:grid;grid-template-rows:auto minmax(0,1fr) auto;outline:none;overscroll-behavior:contain}',
+    'section{position:absolute;inset:0;pointer-events:auto;background:#080a0e;display:grid;outline:none;overscroll-behavior:contain}',
     'header,footer,#react{display:flex;align-items:center;justify-content:center;gap:7px;flex-wrap:wrap}',
     'header,footer{padding:12px 16px;background:#12151c;border-bottom:1px solid #ffffff14}footer{flex-direction:column;border-top:1px solid #ffffff14}',
     '#position{font-weight:650;color:#99efdd;background:#153832;border:1px solid #27534a;padding:3px 8px;border-radius:6px;font-variant-numeric:tabular-nums;white-space:nowrap}',
@@ -68,20 +69,58 @@
     'button:hover,button:focus-visible{background:#343d4d}button[aria-pressed=true]{color:#a2f5e0;border-color:#68c6b4;background:#133e3a}',
     '#react button{font-size:19px;padding:5px 15px} small,kbd{color:#aeb6c6;font:12px system-ui}kbd{margin-right:9px}',
     '#react button[data-k="5"]{margin-left:4px}#react button[data-k="5"][aria-pressed=true]{color:#ffe6e0;background:#652f32;border-color:#ff968a}',
-    'main{position:relative;min-height:0;display:flex}#stage{flex:1;min-width:0;display:grid;place-items:center;grid-template:100% / 100%;overflow:hidden}',
-    'img,video{width:100%;height:100%;object-fit:contain}img.zoom{cursor:zoom-in}#stage.expanded{display:block;overflow:auto;overscroll-behavior:contain}#stage.expanded img{width:auto;height:auto;min-width:100%;cursor:zoom-out}',
-    'aside{width:min(445px,46vw);background:#151922;overflow:auto;overscroll-behavior:contain;padding:20px;color:#dee5f1;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}',
     'h3{color:#89dbca;font-size:13px;letter-spacing:.04em;margin:18px 0 5px}h3:first-child{margin-top:0}',
-    '.next,.prev{position:absolute;top:48%;font-size:32px;background:#111722b8;line-height:1;padding:8px 13px}.next{right:14px}.prev{left:14px}main:has(aside:not([hidden])) .next{right:calc(min(445px,46vw) + 14px)}',
-    'output{position:absolute;bottom:15%;left:50%;transform:translateX(-50%);max-width:90%;background:#202733;border:1px solid #728394;border-radius:10px;padding:10px 18px;box-shadow:0 4px 25px #0006;text-align:center}',
     '#when{font-size:11px}#react [data-k="0"]{font-size:13px;min-height:39px}button[data-skip]{font-size:12px}button[data-skip][aria-pressed=true]::before{content:"✓ "}',
     '#history{pointer-events:auto;background:#151922;color:#edf0f6;font:14px system-ui;border-radius:14px;border:1px solid #434b5c;width:min(740px,94vw);padding:0}#history::backdrop{background:#0009}#history .tablewrap{max-height:60vh;overflow:auto}#history table{width:100%;border-collapse:collapse}#history th{position:sticky;top:0;background:#242a36}#history td,#history th{padding:9px 12px;text-align:left;border-bottom:1px solid #ffffff13}#history a{color:#99e3d1}#history input{background:#252d3c;color:white;font:inherit;padding:8px;border:1px solid #51596a;border-radius:6px;max-width:165px}#history footer{flex-direction:row}#history button:disabled{opacity:.4}',
     'header{position:relative;padding-right:62px}header [data-k=escape]{position:absolute;right:12px;top:50%;transform:translateY(-50%)}',
     '@media(max-width:1599px){header{gap:5px;padding-left:12px;padding-right:54px}header button{padding-inline:8px}}',
     '@media(max-width:1399px){header strong{display:none}header button{font-size:13px;padding-inline:6px}}',
-    '@media(max-width:1279px){header [data-skip]{order:2}header::after{content:"";order:1;flex-basis:100%;height:0;margin-top:-5px}}',
     '@media(max-width:720px){header,footer{padding:6px}header{padding-right:48px}button{padding:5px 8px}strong,small{display:none}#react button{padding:5px 9px}}',
   ].join('\n');
+  $('style').textContent += `
+    /* Side panels occupy permanent, equal gutters. Neither opening a panel nor
+       changing a status label can move or resize the media. */
+    section{--bar:82px;--rail:min(430px,max(25vw,min(292px,28.5vw)));grid-template-rows:var(--bar) minmax(0,1fr) var(--bar);grid-template-columns:minmax(0,1fr)}
+    main{min-height:0;display:grid;grid-template: minmax(0,1fr) / var(--rail) minmax(0,1fr) var(--rail)}
+    main>*{grid-row:1;min-width:0;min-height:0}
+    #stage{grid-column:2;display:grid;place-items:center;grid-template:100% / 100%;overflow:hidden}
+    #stage img,#stage video{display:block;width:100%;height:100%;object-fit:contain}
+    img.zoom{cursor:zoom-in}
+    #stage.expanded{display:block;overflow:auto;overscroll-behavior:contain}
+    #stage.expanded img{width:auto;height:auto;min-width:100%;cursor:zoom-out}
+    aside{grid-column:3;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;user-select:text}
+    section>header{align-content:center;padding-block:4px;overflow:auto;scrollbar-width:thin}
+    section>header button{white-space:nowrap}
+    section>footer{position:relative;gap:3px;padding:5px 8px;flex-wrap:nowrap}
+    #actions{display:flex;align-items:center;justify-content:center;gap:8px;max-width:100%;margin-bottom:2px}
+    #react{flex-wrap:nowrap}
+    #actions .prev,#actions .next{font-size:23px;line-height:1;width:38px;height:38px;padding:0;color:#d3dfe9}
+    #actions [data-k=prompt]{font-size:13px;font-weight:600;white-space:nowrap;color:#9aead9;border-color:#34544f;background:#18322f;height:38px;min-width:115px}
+    #actions [data-k=prompt]:hover{background:#244943}
+    #actions [data-k=prompt]:disabled{opacity:.68}
+    output{pointer-events:none;position:absolute;bottom:10px;left:50%;transform:translateX(-50%);max-width:95%;background:#202733;border:1px solid #728394;border-radius:8px;padding:6px 12px;text-align:center}
+    section>footer output{inset:auto 4px 2px;transform:none;max-width:none;height:31px;display:grid;place-content:center;overflow:auto;color:#a8f1df;background:#12151c;border:0;padding:0;font-size:12px;line-height:15px}
+    @media(max-width:1399px){
+      section>header [data-skip]{order:2;padding-block:4px}
+      section>header::after{content:"";order:1;flex-basis:100%;height:0;margin-top:-5px}
+      section>header{row-gap:5px}
+    }
+    @media(max-width:920px){
+      section>header{justify-content:flex-start}
+      section>header [data-skip],section>header::after{display:none}
+      section>header #id{margin-right:0}
+      section>footer small{font-size:10px}
+      aside .card{padding:9px}
+    }
+    @media(max-width:800px){
+      section>footer small{display:none}
+      #react button{padding:5px 7px;font-size:16px}
+      #actions,#react{gap:4px}
+      #actions kbd{display:none}
+      section>footer{justify-content:flex-start;padding-top:7px}
+      #actions{overflow-x:auto;justify-content:flex-start}
+    }
+  `;
   const viewer = $('section'),
     stage = $('#stage'),
     info = $('aside');
@@ -127,6 +166,7 @@
     lastURL = location.href;
   const flash = (msg) => {
     const out = $('output');
+    (current ? $('section>footer') : ui).append(out);
     out.textContent = msg;
     out.hidden = false;
     clearTimeout(flashTimer);
@@ -913,44 +953,100 @@
   function hasDetails(d) {
     return !!(d.prompt || d.negative || d.params.length || d.resources.length);
   }
-  function failure(status) {
-    if (status === 401 || status === 403)
+  function failure(status, source = 'Generation request') {
+    const prefix = 'Generation data unavailable. ';
+    if (status === 429) return prefix + 'Civitai is rate limiting requests. Try again later.';
+    if (status === 401 || status === 403) {
+      const reason = status === 401 ? 'did not accept this request' : 'denied access';
       return (
-        'Generation data unavailable. Check that you’re signed in on ' +
-        location.hostname +
-        ' and have access to this image.'
+        prefix +
+        source +
+        ' ' +
+        reason +
+        ' (HTTP ' +
+        status +
+        '). ' +
+        (viewerAccount()
+          ? 'This gallery loaded with a signed-in account.'
+          : 'Quickview could not confirm your session on ' + location.hostname + '.')
       );
-    if (status === 429)
-      return 'Generation data unavailable. Civitai is rate limiting requests. Try again later.';
-    return 'Generation data unavailable. Press Enter to retry.';
+    }
+    return prefix + (status ? source + ' returned HTTP ' + status + '. ' : '') + 'Press Enter to retry.';
+  }
+  // Only ask the current site's public API for this exact image. It can
+  // return either an ordinary metadata object or {id, meta: {...}}.
+  async function publicDetails(id, image, signal) {
+    const params = new URLSearchParams({ imageId: String(id), withMeta: 'true', limit: '1' });
+    if ([1, 2, 4, 8, 16].includes(image?.nsfwLevel)) params.set('browsingLevel', String(image.nsfwLevel));
+    const response = await request('/api/v1/images?' + params, signal);
+    const result = await response.json();
+    const item = result?.items?.find((row) => numericId(row?.id) === id);
+    if (!item || item.hideMeta || !item.meta) return;
+    const envelope = item.meta;
+    if (envelope.meta && envelope.id != null && numericId(envelope.id) !== id) return;
+    const meta = envelope.meta || envelope;
+    if (!meta || typeof meta !== 'object') return;
+    const versions = Array.isArray(meta.civitaiResources) ? meta.civitaiResources : [];
+    const resources = versions
+      .filter((r) => numericId(r?.modelVersionId))
+      .map((r) => ({
+        ...r,
+        name: r.modelName || r.name || 'Version #' + r.modelVersionId,
+        strength: r.strength ?? r.weight,
+      }));
+    const d = selectGeneration({ meta, resources });
+    if (!hasDetails(d)) return;
+    d.publicSource = true;
+    return d;
   }
   async function retrieve(id, signal, preview) {
-    let page = {};
+    let page = {},
+      pageDenied;
     try {
       page = await readImagePage(id, signal);
     } catch (error) {
-      if (signal.aborted || [401, 403, 404, 429].includes(error.status)) throw error;
+      if (signal.aborted || [404, 429].includes(error.status)) throw error;
+      if ([401, 403].includes(error.status)) pageDenied = error;
     }
     const { image, gated } = page;
     const creatorId = numericId(image?.user?.id);
-    // A signed-in page can defer generation data until the client asks for it.
-    // Auxiliary reads are optional and must never discard a successful prompt.
     const extras = Promise.allSettled([
       page.tags ?? (image ? query('tag.getVotableTags', { id, type: 'image' }, signal) : null),
       creatorId ? query('user.getCreator', { id: creatorId }, signal) : null,
     ]);
     let d;
     try {
+      if (pageDenied) throw pageDenied;
       const raw = gated
         ? null
         : (page.generation ?? (await query('image.getGenerationData', { id }, signal)));
       d = selectGeneration(raw);
       if (gated)
-        d.notice = 'Sign in to ' + location.hostname + ' to see generation data. Then reload this gallery.';
-      else if (!hasDetails(d)) d.notice = 'No generation data shared for this image.';
+        d.notice = viewerAccount()
+          ? 'This gallery loaded with a signed-in account, but the image page did not recognize the session. Reload this gallery and try again.'
+          : 'Sign in to ' + location.hostname + ' to see generation data. Then reload this gallery.';
       else if (!d.prompt && image?.hideMeta) d.notice = 'The creator has hidden the prompts.';
+      else if (!hasDetails(d)) d.notice = 'No generation data shared for this image.';
     } catch (error) {
-      d = { ...selectGeneration(), notice: failure(error.status) };
+      const source = pageDenied ? 'Image page' : 'Generation API';
+      d = { ...selectGeneration(), notice: failure(error.status, source) };
+      if (image?.hideMeta) d.notice = 'The creator has hidden the prompts.';
+      else if (
+        !signal.aborted &&
+        [401, 403].includes(error.status) &&
+        !image?.blockedFor &&
+        !image?.restricted
+      ) {
+        try {
+          const fallback = await publicDetails(id, image, signal);
+          if (fallback) d = fallback;
+          else d.notice += ' No shared metadata was returned by the public API.';
+        } catch (apiError) {
+          d.notice += apiError.status
+            ? ' Public API returned HTTP ' + apiError.status + '.'
+            : ' Public API lookup failed.';
+        }
+      }
     }
     if (signal.aborted) throw Error('Cancelled');
     // Let the user read, expand and copy a prompt while the social data loads.
@@ -1124,7 +1220,7 @@
     if (signal.aborted) throw Error('Cancelled');
     const { data, owner } = await retrieve(Number(id), signal, (d) => {
       task.partial = d;
-      task.preview(d);
+      task.preview?.(d);
     });
     const entry = { data, savedAt: Date.now() };
     if (
@@ -1149,8 +1245,8 @@
     const key = cacheKey(id);
     const pending = pendingMeta.get(key);
     if (pending) {
-      pending.preview = preview;
-      if (pending.partial) preview(pending.partial);
+      if (preview) pending.preview = preview;
+      if (pending.partial) preview?.(pending.partial);
       return pending.promise;
     }
     if (pendingMeta.size >= 4) {
@@ -1230,26 +1326,58 @@
     };
     return b;
   }
-  function copy(parent, label, value) {
-    const button = action(parent, label === 'all' ? 'COPY ALL' : 'Copy', 'Copy ' + label, async () => {
+  async function writeClipboard(value, label) {
+    try {
+      if (typeof GM_setClipboard === 'function') GM_setClipboard(value, 'text/plain');
+      else await navigator.clipboard.writeText(value);
+    } catch {
+      const field = add(viewer, 'textarea');
+      field.style.cssText = 'position:fixed;left:-9999px';
+      field.value = value;
+      field.select();
+      let ok = false;
       try {
-        await navigator.clipboard.writeText(value);
-      } catch {
-        const field = add(info, 'textarea');
-        field.style.cssText = 'position:fixed;left:-9999px';
-        field.value = value;
-        field.select();
-        let ok = false;
-        try {
-          ok = document.execCommand('copy');
-        } catch {}
-        field.remove();
-        viewer.focus({ preventScroll: true });
-        if (!ok) return flash('Copy failed. Select the text and copy it manually.');
-      }
-      flash('Copied ' + label);
-    });
-    button.className = 'copy';
+        ok = document.execCommand('copy');
+      } catch {}
+      field.remove();
+      viewer.focus({ preventScroll: true });
+      if (!ok) return flash('Copy failed. Select the text and copy it manually.');
+    }
+    flash('Copied ' + label);
+  }
+  function copy(parent, label, value) {
+    action(
+      parent,
+      label === 'all' ? 'COPY ALL' : 'Copy',
+      'Copy ' + label,
+      () => writeClipboard(value, label),
+      'copy',
+    );
+  }
+  const copyButton = $('[data-k=prompt]');
+  let copyToken = 0;
+  function resetPromptButton() {
+    copyToken++;
+    copyButton.disabled = false;
+    copyButton.textContent = 'Copy prompt';
+  }
+  async function copyPrompt(t) {
+    if (!t || current !== t || copyButton.disabled) return;
+    const token = ++copyToken;
+    copyButton.disabled = true;
+    copyButton.textContent = 'Loading…';
+    try {
+      const active = pendingMeta.get(cacheKey(t.id));
+      const data = active?.partial?.prompt ? active.partial : (await generationData(t.id, false)).data;
+      if (token !== copyToken || current !== t) return;
+      if (typeof data.prompt !== 'string' || !data.prompt.trim())
+        return flash(data.notice || 'No positive prompt shared for this image.');
+      await writeClipboard(data.prompt, 'prompt');
+    } catch (error) {
+      if (token === copyToken && current === t) flash(failure(error.status));
+    } finally {
+      if (token === copyToken) resetPromptButton();
+    }
   }
   function expandable(parent, items, count, render) {
     items.slice(0, count).forEach((item) => render(item));
@@ -1291,6 +1419,7 @@
       content.hidden = !content.hidden;
       b.textContent = content.hidden ? '⌄' : '⌃';
     });
+    if (d.publicSource) add(content, 'div', 'muted', 'Civitai public API · Some details may be missing');
     if (d.notice) add(content, 'div', 'group prose', d.notice);
     if (d.resources.length) {
       const group = add(content, 'div', 'group');
@@ -1805,21 +1934,24 @@
   }
 
   $('style').textContent += `
-    #parallax{flex:0 0 min(300px,29vw);min-width:0;overflow:auto;overscroll-behavior:contain;background:#111315;padding:0 12px 16px;scrollbar-width:thin;user-select:text}
-    main:has(#parallax:not([hidden])) .prev{left:calc(min(300px,29vw) + 12px)}
-    #parallax .px-top{display:flex;align-items:center;position:sticky;top:0;padding:12px 0 8px;background:#111315;z-index:1;gap:5px}
-    #parallax .px-top b{margin-right:auto;font-size:15px}
-    #parallax button{font-size:12px;padding:4px 7px}
-    #parallax .px-note{color:#b2bac6;font-size:12px;overflow-wrap:anywhere;margin-bottom:6px}
-    #parallax .px-model{--accent:#86d7e6;--fill:#21373d}
-    #parallax .wd{--accent:#cfb7e8;--fill:#37323f}
-    #parallax .px-title{display:flex;align-items:center;justify-content:space-between;color:var(--accent);margin:17px 0 8px;padding-bottom:8px;border-bottom:1px solid #ffffff25;font-size:16px;font-weight:650}
-    #parallax .px-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:27px;margin:3px 0;padding:4px 7px;border-radius:4px;background:linear-gradient(to right,var(--fill) var(--score),#17191c var(--score));font-size:13px;color:#e1e2e6}
-    #parallax .px-bar span{overflow-wrap:anywhere}
-    #parallax .px-bar b{font-variant-numeric:tabular-nums;font-weight:500}
-    #parallax .more{margin-top:5px;color:var(--accent)}
+    #parallax{grid-column:1;overflow:auto;overscroll-behavior:contain;background:#101215;padding:0 9px 10px;scrollbar-width:thin;user-select:text;container-type:inline-size}
+    #parallax .px-top{display:flex;align-items:center;position:sticky;top:0;padding:8px 0 6px;background:#101215;z-index:1;gap:4px;flex-wrap:wrap}
+    #parallax .px-top b{margin-right:auto;font-size:14px}
+    #parallax button{font-size:11.5px;padding:3px 6px;border-radius:6px}
+    #parallax .px-note{color:#afbbc9;font-size:11.5px;overflow-wrap:anywhere;margin-bottom:4px}
+    #parallax .px-scores{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    #parallax .px-model{--accent:#8ddde5;--fill:#21373d;min-width:0}
+    #parallax .px-model:only-child{grid-column:1/-1}
+    #parallax .wd{--accent:#d5bbed;--fill:#37323f}
+    #parallax .px-title{display:flex;align-items:center;justify-content:space-between;gap:2px;color:var(--accent);margin:3px 0 5px;padding-bottom:4px;border-bottom:1px solid #ffffff25;font-size:13px;font-weight:650}
+    #parallax .px-title button{color:inherit;font-weight:500}
+    #parallax .px-bar{display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:20px;margin:2px 0;padding:2px 5px;border-radius:4px;background:linear-gradient(to right,var(--fill) var(--score),#191b20 var(--score));font-size:12px;line-height:1.32;color:#e5eaef}
+    #parallax .px-bar span{min-width:0;overflow-wrap:anywhere}
+    #parallax .px-bar b{font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:550;color:var(--accent)}
+    #parallax .more{margin-top:4px;color:var(--accent)}
     [data-k=p].px-hit{border-color:#508991;color:#99dfe9;background:#20373e}
-    @media(max-width:860px){main:has(#parallax:not([hidden])) aside:not([hidden]){position:absolute;right:0;top:0;bottom:0;z-index:2}#parallax .px-top{flex-wrap:wrap}}
+    @container (max-width:315px){#parallax .px-bar{font-size:11.5px;padding-inline:3px}#parallax .px-scores{gap:5px}}
+    @container (max-width:264px){#parallax .px-scores{grid-template-columns:minmax(0,1fr)}}
   `;
   function drawParallax(job) {
     if (job !== pxActive) return;
@@ -1894,7 +2026,11 @@
       expandable(block, tags, 20, ({ tag, score }, container) => {
         const row = add(container || block, 'div', 'px-bar');
         row.style.setProperty('--score', score * 100 + '%');
-        add(row, 'span', '', tag);
+        const label = add(row, 'span');
+        for (const part of tag.split(/(?<=_)/)) {
+          if (label.firstChild) add(label, 'wbr');
+          label.append(part);
+        }
         add(row, 'b', '', score.toFixed(3));
       });
     }
@@ -2117,6 +2253,8 @@
 
   function render(t) {
     current = t;
+    resetPromptButton();
+    $('output').hidden = true;
     const [lastGrid, lastOpen] = times(t.id);
     historyLine.textContent =
       'Last in gallery  ' + when(lastGrid) + '   ·   Previously opened  ' + when(lastOpen);
@@ -2179,6 +2317,7 @@
   function close(restore = true) {
     if (!current) return;
     stamp++;
+    resetPromptButton();
     current = null;
     resetTrail();
     stopParallax();
@@ -2288,6 +2427,7 @@
       return;
     }
     if (k === 'settings' || k === ',') return openSettings();
+    if (k === 'prompt') return copyPrompt(t);
     if (k === 'page') {
       window.open(t.href, '_blank', 'noopener,noreferrer');
       return;

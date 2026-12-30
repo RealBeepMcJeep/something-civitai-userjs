@@ -42,6 +42,8 @@ On model pages the native version buttons wrap onto new lines. Each pill shows t
 | Enter | Show generation data in Quickview, or retry a failed lookup |
 | Esc | Close the viewer and return to the original scroll position |
 
+The viewer reserves equal space for Parallax and Info, so either can open or close without shifting, resizing or covering the image. This leaves less room for wide images even when both panels are closed. Previous, Next, **Copy prompt** and reaction feedback are in the footer. On narrow windows, skip switches are available from Settings.
+
 Click a still image inside the viewer to switch between fit and zoom. Modified clicks remain available for the browser. The script ignores modified hotkeys, typing fields and held reaction keys. Use the Violentmonkey popup to list local favorites, review dislikes or restore hidden images.
 
 ## Parallax image tags (optional)
@@ -54,7 +56,7 @@ Click a still image inside the viewer to switch between fit and zoom. Modified c
 
 **Browsing** — Open a still image with Space or a click. Quickview requests the original file from Civitai, computes SHA-256 locally, and asks Parallax for existing results. Resizing and recompression change the hash, so a previously indexed preview may differ from the original. The first check can download a larger file than the preview. Signed-in viewers can reuse encrypted file hashes in IndexedDB. The script skips videos, blurred cards, unsupported CDN URLs and thumbnails you simply scroll past.
 
-- **Ready** — PixAI and WD appear on the left. Each bar shows a model score, with the highest scores first. Copy a list or expand the first 20 to see up to 50 tags per model at a minimum score of 0.35. Use **Enter** to view generation details alongside them.
+- **Ready** — PixAI and WD appear side by side in a compact panel on the left. The columns stack when the panel is too narrow to read both. Each bar shows a model score, with the highest scores first. Copy a list or expand the first 20 to see up to 50 tags per model at a minimum score of 0.35. Use **Enter** to view generation details alongside them.
 - **P · Analyze** — Press **P** or click the button to send a missing original. Pressing **P** directly over a gallery card opens it and authorizes submission if needed. The script checks the hash before uploading and follows existing jobs without resending the image.
 - **Processing** — You can keep browsing. Pressing **P** on an already running job does not start a second upload. Submitted jobs can finish in the background while this tab stays open. The results appear on the corresponding image. After a timeout, use **↻** to look up the hash again.
 - **↻** checks the server without authorizing a new upload. **×** hides the panel. Press **P** on a ready result to show it again. Recent tag results are reused in the tab. The generation cache clear command also clears stored file hashes on this domain.
@@ -65,12 +67,13 @@ Click a still image inside the viewer to switch between fit and zoom. Modified c
 
 Hover a thumbnail and press **Enter**, or press **Enter** in the lightbox. The details appear alongside the image. **I** toggles the sidebar. Leave it open to inspect each image as you browse. **Open ↗** still opens the native image page in a separate tab when you choose it.
 
+- **Copy prompt** in the footer copies the entire positive prompt even with Info closed. Quickview checks its cache and fetches missing details in the background. Moving to another image cancels a pending copy. Only a copy action writes to the clipboard.
 - Expand long prompts and resource lists. **Copy** copies the full prompt even when collapsed. **Copy all** includes both prompts, the displayed generation settings and a resource list.
 - Model names link to their versions. The download arrow opens the version’s Civitai download URL, subject to the usual access rules. Checkpoint, LoRA, strength, sampler, seed and other fields depend on what Civitai supplies.
 - Quickview also shows the creator, upload age, creator stats, content rating and linked tags when available. Follow, tip, message and vote on Civitai itself.
 - **↻** requests fresh details. If you see a sign-in notice, sign in on the current domain and reload the gallery. Private or missing generation settings may remain unavailable.
 
-Quickview reads the same-origin image page in the background with your existing session. It parses only the embedded page data and never mounts the fetched HTML. If the page defers generation details, Quickview requests them separately. It can also request creator stats and image tags. A prompt can appear before those finish. Rapid navigation briefly delays new lookups, and concurrent lookups for the same image share a request.
+Quickview reads the same-origin image page in the background with your existing session. It parses only the embedded page data and never mounts the fetched HTML. If the page defers generation details, Quickview requests them separately. If the image page or generation request returns HTTP 401 or 403, Quickview can ask the same domain’s [public images API](https://github.com/civitai/civitai-developer-docs/blob/main/site/reference/images.md) for metadata matching the exact image ID. This source can omit resources or prompts. The viewer identifies public results and reports access failures separately from sign-in notices. It skips the fallback when the image page marks the metadata hidden or the image restricted. It can also request creator stats and image tags. A prompt can appear before those finish. Rapid navigation briefly delays new lookups, and concurrent lookups for the same image share a request.
 
 ### Generation cache
 
@@ -157,6 +160,7 @@ python test_parallax.py
 python test_versions.py
 python test_settings.py
 python test_positions.py
+python test_viewer.py
 ```
 
 The tests use simulated pages, real IndexedDB, simulated Violentmonkey storage and Parallax requests, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.
