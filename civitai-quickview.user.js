@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.2.0
+// @version      1.3.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -47,7 +47,7 @@
   const ui = host.attachShadow({ mode: 'open' });
   document.body.append(host);
   ui.innerHTML =
-    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="i" title="Generation data (I)">Info</button><button data-k="enter" title="Image page (Enter)">Open ↗</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="stage"></div><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><button class="next" data-k="j" aria-label="Next (J or right)">›</button><aside hidden tabindex="0"></aside></main><footer><div id="react"></div><small>← → / J K &nbsp; Browse　·　I &nbsp; Info　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
+    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="stage"></div><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><button class="next" data-k="j" aria-label="Next (J or right)">›</button><aside hidden tabindex="0"></aside></main><footer><div id="react"></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
   const $ = (s) => ui.querySelector(s);
   $('style').textContent = [
     ':host{color-scheme:dark}*{box-sizing:border-box} [hidden]{display:none!important}',
@@ -62,9 +62,9 @@
     '#react button[data-k="5"]{margin-left:4px}#react button[data-k="5"][aria-pressed=true]{color:#ffe6e0;background:#652f32;border-color:#ff968a}',
     'main{position:relative;min-height:0;display:flex}#stage{flex:1;min-width:0;display:grid;place-items:center;grid-template:100% / 100%;overflow:hidden}',
     'img,video{width:100%;height:100%;object-fit:contain}img.zoom{cursor:zoom-in}#stage.expanded{display:block;overflow:auto;overscroll-behavior:contain}#stage.expanded img{width:auto;height:auto;min-width:100%;cursor:zoom-out}',
-    'aside{width:min(390px,44vw);background:#151922;overflow:auto;overscroll-behavior:contain;padding:20px;color:#dee5f1;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}',
+    'aside{width:min(445px,46vw);background:#151922;overflow:auto;overscroll-behavior:contain;padding:20px;color:#dee5f1;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}',
     'h3{color:#89dbca;font-size:13px;letter-spacing:.04em;margin:18px 0 5px}h3:first-child{margin-top:0}',
-    '.next,.prev{position:absolute;top:48%;font-size:32px;background:#111722b8;line-height:1;padding:8px 13px}.next{right:14px}.prev{left:14px}main:has(aside:not([hidden])) .next{right:calc(min(390px,44vw) + 14px)}',
+    '.next,.prev{position:absolute;top:48%;font-size:32px;background:#111722b8;line-height:1;padding:8px 13px}.next{right:14px}.prev{left:14px}main:has(aside:not([hidden])) .next{right:calc(min(445px,46vw) + 14px)}',
     'output{position:absolute;bottom:15%;left:50%;transform:translateX(-50%);max-width:90%;background:#202733;border:1px solid #728394;border-radius:10px;padding:10px 18px;box-shadow:0 4px 25px #0006;text-align:center}',
     '#when{font-size:11px}#react [data-k="0"]{font-size:13px;min-height:39px}button[data-skip]{font-size:12px}button[data-skip][aria-pressed=true]::before{content:"✓ "}',
     '#history{pointer-events:auto;background:#151922;color:#edf0f6;font:14px system-ui;border-radius:14px;border:1px solid #434b5c;width:min(740px,94vw);padding:0}#history::backdrop{background:#0009}#history .tablewrap{max-height:60vh;overflow:auto}#history table{width:100%;border-collapse:collapse}#history th{position:sticky;top:0;background:#242a36}#history td,#history th{padding:9px 12px;text-align:left;border-bottom:1px solid #ffffff13}#history a{color:#99e3d1}#history input{background:#252d3c;color:white;font:inherit;padding:8px;border:1px solid #51596a;border-radius:6px;max-width:165px}#history footer{flex-direction:row}#history button:disabled{opacity:.4}',
@@ -683,108 +683,516 @@
     }
   }
 
-  // Per-tab, bounded cache of successful responses with in-flight deduplication.
-  // Do not save prompts in the persistent viewing history.
+  // Next serializes its React Query cache either directly or as a devalue
+  // reference table. Read plain data only. Never execute or mount page HTML.
+  function pageQueries(props) {
+    let state = props.trpcState ?? props.dehydratedState;
+    if (typeof state === 'string') state = JSON.parse(state);
+    if (Array.isArray(state)) {
+      const table = state,
+        memo = new Map();
+      function read(index, depth = 0) {
+        if (!Number.isInteger(index) || index < 0 || depth > 72) return;
+        if (memo.has(index)) return memo.get(index);
+        const value = table[index];
+        if (!value || typeof value !== 'object') return value;
+        const list = Array.isArray(value);
+        if (list && typeof value[0] === 'string') {
+          if (value[0] === 'Date' || value[0] === 'BigInt') return value[1];
+          return;
+        }
+        const result = list ? [] : Object.create(null);
+        memo.set(index, result);
+        for (const [key, ref] of Object.entries(value)) result[key] = read(ref, depth + 1);
+        return result;
+      }
+      state = read(0);
+    }
+    return (state?.json ?? state)?.queries || [];
+  }
+  const numericId = (value) =>
+    /^\d+$/.test(String(value)) && Number.isSafeInteger(+value) && +value > 0 ? +value : null;
+  function account(props) {
+    return numericId(props?.session?.user?.id);
+  }
+  let viewerId;
+  function viewerAccount() {
+    if (viewerId === undefined) {
+      try {
+        viewerId = account(
+          JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props.pageProps,
+        );
+      } catch {
+        viewerId = null;
+      }
+    }
+    return viewerId;
+  }
+  async function request(path, signal) {
+    const response = await fetch(location.origin + path, {
+      signal,
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+    });
+    if (!response.ok) throw Object.assign(Error('Request failed'), { status: response.status });
+    return response;
+  }
+  async function query(name, input, signal) {
+    const url = '/api/trpc/' + name + '?input=' + encodeURIComponent(JSON.stringify({ json: input }));
+    const reply = await (await request(url, signal)).json();
+    if (reply?.error || !reply?.result)
+      throw Object.assign(Error('Query failed'), { status: reply?.error?.json?.data?.httpStatus });
+    const data = reply.result.data;
+    return data && Object.hasOwn(data, 'json') ? data.json : data;
+  }
+  async function readImagePage(id, signal) {
+    const html = await (await request('/images/' + id, signal)).text();
+    const match = html.match(/<script\b[^>]*\bid=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+    if (!match) return {};
+    const props = JSON.parse(match[1]).props.pageProps;
+    const result = {
+      owner: account(props),
+      gated: !!(props.flags?.generationDataRequiresLogin && !props.session?.user && !props.hasAuthCookie),
+    };
+    for (const { queryKey: key, state } of pageQueries(props)) {
+      if (Number(key?.[1]?.input?.id) !== id || !state?.data) continue;
+      const name = Array.isArray(key[0]) ? key[0].join('.') : key[0];
+      if (name === 'image.get' && +state.data.id === id) result.image = state.data;
+      if (name === 'image.getGenerationData') result.generation = state.data;
+      if (name === 'tag.getVotableTags' && key[1].input.type === 'image') result.tags = state.data;
+    }
+    return result;
+  }
+  const nonEmpty = (v) => v != null && v !== '' && ['string', 'number', 'boolean'].includes(typeof v);
+  function selectGeneration(raw) {
+    const meta = raw?.meta || {};
+    const params = Object.entries(meta).filter(
+      ([key, value]) =>
+        nonEmpty(value) &&
+        !/^(prompt|negativePrompt|negative_prompt|comfy|resources|civitaiResources|hashes)$/i.test(key) &&
+        (!raw.onSite ||
+          !Array.isArray(raw.displayKeys) ||
+          raw.displayKeys.includes(key) ||
+          ['workflow', 'width', 'height'].includes(key)),
+    );
+    const resources = (Array.isArray(raw?.resources) ? raw.resources : []).filter(Boolean).map((r) => ({
+      model: numericId(r.modelId),
+      version: numericId(r.modelVersionId ?? r.versionId),
+      name: r.modelName || r.name,
+      versionName: r.versionName,
+      base: r.baseModel,
+      type: r.modelType || r.type,
+      strength: r.strength,
+    }));
+    return {
+      prompt: meta.prompt ?? raw?.prompt,
+      negative: meta.negativePrompt ?? meta.negative_prompt ?? raw?.negativePrompt,
+      onSite: raw?.onSite,
+      process: raw?.process || meta.workflow,
+      params,
+      resources,
+    };
+  }
+  function hasDetails(d) {
+    return !!(d.prompt || d.negative || d.params.length || d.resources.length);
+  }
+  function failure(status) {
+    if (status === 401 || status === 403)
+      return (
+        'Generation data unavailable. Check that you’re signed in on ' +
+        location.hostname +
+        ' and have access to this image.'
+      );
+    if (status === 429)
+      return 'Generation data unavailable. Civitai is rate limiting requests. Try again later.';
+    return 'Generation data unavailable. Press Enter to retry.';
+  }
+  async function retrieve(id, signal, preview) {
+    let page = {};
+    try {
+      page = await readImagePage(id, signal);
+    } catch (error) {
+      if (signal.aborted || [401, 403, 404, 429].includes(error.status)) throw error;
+    }
+    const { image, gated } = page;
+    const creatorId = numericId(image?.user?.id);
+    // A signed-in page can defer generation data until the client asks for it.
+    // Auxiliary reads are optional and must never discard a successful prompt.
+    const extras = Promise.allSettled([
+      page.tags ?? (image ? query('tag.getVotableTags', { id, type: 'image' }, signal) : null),
+      creatorId ? query('user.getCreator', { id: creatorId }, signal) : null,
+    ]);
+    let d;
+    try {
+      const raw = gated
+        ? null
+        : (page.generation ?? (await query('image.getGenerationData', { id }, signal)));
+      d = selectGeneration(raw);
+      if (gated)
+        d.notice = 'Sign in to ' + location.hostname + ' to see generation data. Then reload this gallery.';
+      else if (!hasDetails(d)) d.notice = 'No generation data shared for this image.';
+      else if (!d.prompt && image?.hideMeta) d.notice = 'The creator has hidden the prompts.';
+    } catch (error) {
+      d = { ...selectGeneration(), notice: failure(error.status) };
+    }
+    if (signal.aborted) throw Error('Cancelled');
+    // Let the user read, expand and copy a prompt while the social data loads.
+    if (image && hasDetails(d)) preview(d);
+    const [tags, creator] = await extras;
+    if (signal.aborted && !hasDetails(d)) throw Error('Cancelled');
+    const user = creator.value?.username ? creator.value : image?.user;
+    const picture = user?.profilePicture || image?.user?.profilePicture;
+    const stats = user?.stats;
+    d.author = user?.username;
+    d.avatar = picture?.nsfwLevel <= 2 && /^[\da-f-]{36}$/i.test(picture.url) ? picture.url : null;
+    d.followers = stats?.followerCountAllTime;
+    d.reactions = stats?.reactionCountAllTime;
+    d.date = image?.publishedAt || image?.createdAt;
+    d.rating = image?.nsfwLevel;
+    d.tags = (Array.isArray(tags.value) ? tags.value : [])
+      .filter((t) => t?.name && (location.hostname !== 'civitai.com' || !(t.nsfwLevel > 2)))
+      .map((t) => ({ name: t.name, id: numericId(t.id), level: t.nsfwLevel, score: t.score }));
+    return { data: d, owner: page.owner };
+  }
+
+  // Small buckets keep writes bounded. Only projected display fields are saved.
   const metadata = new Map(),
     pendingMeta = new Map();
+  const bucket = (id) => 'details.v1.' + (id % 16);
+  const cacheKey = (id) => [location.hostname, viewerAccount() || 'tab', id].join('/');
   function resetMetadata() {
     for (const { controller } of pendingMeta.values()) controller.abort();
     pendingMeta.clear();
     metadata.clear();
   }
-  function generationData(id) {
-    const hit = metadata.get(id);
-    if (hit) {
-      metadata.delete(id);
-      if (hit.expires > Date.now()) {
-        metadata.set(id, hit);
-        return Promise.resolve(hit.data);
+  function cached(id, key, refresh) {
+    const hit = metadata.get(key);
+    if (!refresh && hit?.expires > Date.now()) return hit.data;
+    metadata.delete(key);
+    if (!viewerAccount()) return;
+    try {
+      const rows = GM_getValue(bucket(id), []);
+      if (refresh) {
+        GM_setValue(
+          bucket(id),
+          rows.filter((r) => r.key !== key),
+        );
+        return;
+      }
+      return rows.find((r) => r.key === key && r.expires > Date.now())?.data;
+    } catch {
+      /* Storage may be disabled. */
+    }
+  }
+  function remember(id, key, { data, owner }) {
+    if (!hasDetails(data) || (owner && viewerAccount() && owner !== viewerAccount())) return data;
+    const entry = { key, data, expires: Date.now() + 86400000 };
+    if (JSON.stringify(entry).length > 65536) return data;
+    metadata.set(key, entry);
+    if (metadata.size > 128) metadata.delete(metadata.keys().next().value);
+    if (owner && owner === viewerAccount()) {
+      try {
+        const rows = GM_getValue(bucket(id), []).filter((r) => r.key !== key && r.expires > Date.now());
+        GM_setValue(bucket(id), [entry, ...rows.slice(0, 7)]);
+      } catch {
+        /* Keep the memory copy if persistent storage is full. */
       }
     }
-    const pending = pendingMeta.get(id);
-    if (pending) return pending.promise;
+    return data;
+  }
+  function generationData(id, refresh, preview) {
+    const key = cacheKey(id);
+    const pending = pendingMeta.get(key);
+    if (pending) {
+      pending.preview = preview;
+      if (pending.partial) preview(pending.partial);
+      return pending.promise;
+    }
+    const hit = cached(id, key, refresh);
+    if (hit) return Promise.resolve(hit);
     if (pendingMeta.size >= 4) {
       const [old, request] = pendingMeta.entries().next().value;
       request.controller.abort();
       pendingMeta.delete(old);
     }
     const controller = new AbortController();
-    const input = encodeURIComponent(JSON.stringify({ json: { id: Number(id), authed: true } }));
     const timer = setTimeout(() => controller.abort(), 15000);
-    const promise = fetch(location.origin + '/api/trpc/image.getGenerationData?input=' + input, {
-      credentials: 'same-origin',
-      signal: controller.signal,
+    const task = { controller, preview };
+    const promise = retrieve(Number(id), controller.signal, (data) => {
+      task.partial = data;
+      task.preview(data);
     })
-      .then((response) => {
-        if (!response.ok) throw Error('Metadata unavailable');
-        return response.json();
-      })
-      .then((reply) => {
-        if (controller.signal.aborted || reply?.error || !reply?.result)
-          throw Error('Metadata unavailable');
-        const payload = reply.result.data;
-        const data = payload && Object.hasOwn(payload, 'json') ? payload.json : payload;
-        if (data && typeof data === 'object') {
-          metadata.set(id, { data, expires: Date.now() + 30 * 60 * 1000 });
-          if (metadata.size > 128) metadata.delete(metadata.keys().next().value);
-        }
-        return data;
-      })
+      .then((result) => (pendingMeta.get(key) === task ? remember(id, key, result) : result.data))
       .finally(() => {
         clearTimeout(timer);
-        if (pendingMeta.get(id)?.controller === controller) pendingMeta.delete(id);
+        if (pendingMeta.get(key)?.controller === controller) pendingMeta.delete(key);
       });
-    pendingMeta.set(id, { controller, promise });
+    task.promise = promise;
+    pendingMeta.set(key, task);
     return promise;
   }
-  let infoVersion = 0;
-  async function generation(t) {
-    const version = ++infoVersion;
-    if (info.hidden || !current) return;
-    info.textContent = 'Loading generation data…';
-    try {
-      const data = await generationData(t.id);
-      if (version !== infoVersion || current !== t || info.hidden) return;
 
-      const meta = data?.meta || {};
-      info.replaceChildren();
-      function row(label, value) {
-        if (value == null || value === '') return;
-        const h = document.createElement('h3');
-        h.textContent = label;
-        info.append(
-          h,
-          document.createTextNode(
-            typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value),
-          ),
+  $('style').textContent += `
+    aside{background:#101113;padding:12px;white-space:normal;color:#d6d8dc;line-height:1.5;scrollbar-width:thin}
+    aside .card{background:#24262a;border-radius:13px;padding:16px;margin-bottom:12px}
+    aside .row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+    aside .stretch{min-width:0;flex:1}
+    aside .heading{font-weight:650;font-size:18px}
+    aside .sub{font-size:16px;font-weight:650}
+    aside .group{margin-top:14px;border-top:1px solid #ffffff20;padding-top:12px}
+    aside .group:first-child{border:none;padding-top:0}
+    aside a,aside button{color:#69bcff;font:inherit;cursor:pointer}
+    aside button{border:0;background:none;padding:2px 4px;font-size:12px;font-weight:600}
+    aside button:hover,aside a:hover{color:#b4dfff;background:#ffffff0c}
+    aside .badge,aside .tag{border-radius:4px;display:inline-block;padding:2px 8px;font:700 11px/1.45 system-ui;letter-spacing:.05em;background:#25394b;color:#8fceff;text-transform:uppercase;text-decoration:none;max-width:100%}
+    aside .neutral,aside .tag{background:#34383d;color:#eef0f3}
+    aside .moderated{background:#492a30;color:#ffb3b7}
+    aside .rating{background:#8d2d35;color:white}
+    aside .model{flex-wrap:nowrap;margin-top:9px;gap:5px}
+    aside .name{color:inherit;text-underline-offset:3px;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    aside .download{background:#1771bf;color:white;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;text-decoration:none;font-size:15px;flex-shrink:0}
+    aside .muted{color:#a6aab4;font-size:12px}
+    aside .prose{white-space:pre-wrap;color:#b7bbc5;margin-top:5px}
+    aside .short{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+    aside .bio{border:1px solid #383b40;background:linear-gradient(145deg,#24272c,#161719)}
+    aside .avatar{width:48px;height:48px;object-fit:cover;border-radius:50%;background:#32425a;display:grid;place-items:center;font-size:19px;color:white}
+    aside .bio .row+.row{margin-top:12px}
+    aside .bio .name{font-size:16px;color:white;text-decoration:none;font-weight:600}
+    aside .bio .name:hover,aside .tag:hover{text-decoration:underline}
+    aside .tags{padding:0 3px}
+    aside .more{margin-top:5px;padding-left:0;font-size:13px}
+    aside .tools{margin-left:auto}
+    aside .tools>button:not(.copy){font-size:17px;line-height:1.2}
+    aside .copy::before{content:"";display:inline-block;vertical-align:-1px;margin-right:6px;width:8px;height:9px;border:1.5px solid;border-radius:2px;box-shadow:-3px -3px 0 -1px #24262a,-3px -3px 0 0 currentColor}
+    aside .download:hover{background:#2386d7;color:white}
+  `;
+  function add(parent, tag, cls = '', text) {
+    const el = document.createElement(tag);
+    el.className = cls;
+    if (text != null) el.textContent = String(text);
+    parent.append(el);
+    return el;
+  }
+  function link(parent, cls, text, path) {
+    const el = add(parent, path ? 'a' : 'span', cls, text);
+    if (path) {
+      el.href = location.origin + path;
+      el.target = '_blank';
+      el.rel = 'noopener noreferrer';
+    }
+    return el;
+  }
+  function action(parent, label, title, fn, cls = '') {
+    const b = add(parent, 'button', cls, label);
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.onclick = (e) => {
+      if (!e.isTrusted) return;
+      if (e.detail) viewer.focus({ preventScroll: true });
+      fn(b);
+    };
+    return b;
+  }
+  function copy(parent, label, value) {
+    const button = action(parent, label === 'all' ? 'COPY ALL' : 'Copy', 'Copy ' + label, async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+      } catch {
+        const field = add(info, 'textarea');
+        field.style.cssText = 'position:fixed;left:-9999px';
+        field.value = value;
+        field.select();
+        let ok = false;
+        try {
+          ok = document.execCommand('copy');
+        } catch {}
+        field.remove();
+        viewer.focus({ preventScroll: true });
+        if (!ok) return flash('Copy failed. Select the text and copy it manually.');
+      }
+      flash('Copied ' + label);
+    });
+    button.className = 'copy';
+  }
+  function expandable(parent, items, count, render) {
+    items.slice(0, count).forEach((item) => render(item));
+    if (items.length <= count) return;
+    const extra = add(parent, 'div');
+    extra.hidden = true;
+    extra.style.display = 'contents';
+    items.slice(count).forEach((item) => render(item, extra));
+    const label = 'Show ' + (items.length - count) + ' more';
+    action(
+      parent,
+      label,
+      'Expand or collapse list',
+      (b) => {
+        extra.hidden = !extra.hidden;
+        b.textContent = extra.hidden ? label : 'Show less';
+      },
+      'more',
+    );
+  }
+  function drawDetails(d) {
+    info.replaceChildren();
+    const card = add(info, 'div', 'card'),
+      heading = add(card, 'div', 'row');
+    add(heading, 'div', 'heading', 'Generation data');
+    const tools = add(heading, 'div', 'row tools');
+    if (hasDetails(d)) {
+      const lines = [
+        d.prompt,
+        d.negative && 'Negative prompt: ' + d.negative,
+        d.params.map(([k, v]) => k + ': ' + v).join(', '),
+        ...d.resources.map((r) => [r.name, r.versionName, r.type, r.strength].filter(nonEmpty).join(' · ')),
+      ];
+      copy(tools, 'all', lines.filter(Boolean).join('\n'));
+    }
+    action(tools, '↻', 'Refresh details', () => generation(current, true));
+    const content = add(card, 'div');
+    action(tools, '⌃', 'Toggle generation data', (b) => {
+      content.hidden = !content.hidden;
+      b.textContent = content.hidden ? '⌄' : '⌃';
+    });
+    if (d.notice) add(content, 'div', 'group prose', d.notice);
+    if (d.resources.length) {
+      const group = add(content, 'div', 'group');
+      add(group, 'div', 'sub', 'Resources used');
+      expandable(group, d.resources, 3, (r, container) => {
+        const row = add(container || group, 'div', 'row model');
+        const names = add(row, 'div', 'stretch');
+        const path = r.model
+          ? '/models/' + r.model + (r.version ? '?modelVersionId=' + r.version : '')
+          : null;
+        const name = link(names, 'name', r.name || r.versionName || 'Resource', path);
+        name.title = name.textContent;
+        add(names, 'div', 'muted', [r.versionName, r.base].filter(Boolean).join(' · '));
+        if (r.version)
+          link(row, 'download', '⤓', '/api/download/models/' + r.version).title =
+            'Download ' + name.textContent;
+        if (r.type) add(row, 'span', 'badge', r.type);
+        if (nonEmpty(r.strength)) add(row, 'span', 'badge neutral', r.strength);
+      });
+    }
+    for (const [label, text] of [
+      ['Prompt', d.prompt],
+      ['Negative prompt', d.negative],
+    ]) {
+      if (!text) continue;
+      const group = add(content, 'div', 'group'),
+        row = add(group, 'div', 'row');
+      add(row, 'div', 'sub', label);
+      if (label === 'Prompt') {
+        if (d.onSite) add(row, 'span', 'badge', 'Civitai Generator');
+        if (d.process) add(row, 'span', 'badge', d.process);
+      }
+      copy(add(row, 'div', 'tools'), label.toLowerCase(), text);
+      const prose = add(group, 'div', 'prose short', text);
+      if (prose.scrollHeight > prose.clientHeight + 1) {
+        action(
+          group,
+          'Show more',
+          'Expand or collapse ' + label,
+          (b) => {
+            b.textContent = prose.classList.toggle('short') ? 'Show more' : 'Show less';
+          },
+          'more',
         );
       }
-      row('Prompt', meta.prompt ?? data?.prompt);
-      row('Negative prompt', meta.negativePrompt);
-      row(
-        'Parameters',
-        ['sampler', 'steps', 'cfgScale', 'seed', 'width', 'height', 'clipSkip', 'Model']
-          .filter((k) => meta[k] != null)
-          .map((k) => k + '  ' + meta[k])
-          .join('\n'),
-      );
-      row(
-        'Resources',
-        data?.resources
-          ?.map((r) =>
-            [r.modelName || r.name, r.versionName, r.strength != null ? '× ' + r.strength : '']
-              .filter(Boolean)
-              .join(' · '),
-          )
-          .join('\n'),
-      );
-      if (!info.hasChildNodes())
-        info.textContent = 'No generation details shared. Press Enter to open the image page.';
-      info.scrollTop = 0;
-    } catch {
-      if (version === infoVersion && current === t && !info.hidden)
-        info.textContent = 'Generation data unavailable. Press Enter to inspect the image page.';
     }
+    if (d.params.length) {
+      const group = add(content, 'div', 'group');
+      add(group, 'div', 'sub', 'Other metadata');
+      const chips = add(group, 'div', 'row');
+      chips.style.marginTop = '6px';
+      for (const [k, v] of d.params) add(chips, 'span', 'badge', k + ': ' + v);
+    }
+  }
+  function drawContext(d) {
+    if (d.author) {
+      const bio = add(info, 'div', 'card bio');
+      const stats = add(bio, 'div', 'row');
+      const fmt = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+      for (const [name, count] of [
+        ['reactions', d.reactions],
+        ['followers', d.followers],
+      ]) {
+        if (nonEmpty(count))
+          add(stats, 'span', 'badge neutral', fmt.format(count) + ' ' + name).title =
+            Number(count).toLocaleString();
+      }
+      if (!stats.childNodes.length) stats.remove();
+      const row = add(bio, 'div', 'row');
+      const initial = add(row, 'span', 'avatar', d.author[0]?.toUpperCase());
+      if (d.avatar) {
+        const avatar = document.createElement('img');
+        avatar.className = 'avatar';
+        avatar.alt = '';
+        avatar.onload = () => initial.replaceWith(avatar);
+        avatar.src =
+          'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/' + d.avatar + '/width=96/avatar.jpeg';
+      }
+      const body = add(row, 'div', 'stretch');
+      const path = '/user/' + encodeURIComponent(d.author);
+      link(body, 'name', d.author, path);
+      const date = new Date(d.date || NaN);
+      if (Number.isFinite(date.getTime())) {
+        const age = Math.max(0, (Date.now() - date.getTime()) / 1000);
+        const [unit, seconds] = [
+          ['year', 31536000],
+          ['month', 2592000],
+          ['day', 86400],
+          ['hour', 3600],
+          ['minute', 60],
+          ['second', 1],
+        ].find(([, n]) => age >= n) || ['second', 1];
+        add(
+          body,
+          'div',
+          'muted',
+          'Uploaded ' + new Intl.RelativeTimeFormat().format(-Math.floor(age / seconds), unit),
+        ).title = date.toLocaleString();
+      }
+      link(row, 'badge', 'Profile ↗', path);
+    }
+    const tags = add(info, 'div', 'row tags');
+    const rating = { 1: 'PG', 2: 'PG-13', 4: 'R', 8: 'X', 16: 'XXX', 32: 'Blocked' }[d.rating];
+    if (rating) add(tags, 'span', d.rating > 2 ? 'badge rating' : 'badge', rating);
+    expandable(tags, d.tags || [], 7, (tag, container) => {
+      const chip = link(
+        container || tags,
+        tag.level > 1 ? 'tag moderated' : 'tag',
+        tag.name,
+        tag.id ? '/images?tags=' + tag.id : null,
+      );
+      if (nonEmpty(tag.score)) chip.title = 'Tag score: ' + tag.score;
+    });
+  }
+  let infoVersion = 0;
+  async function generation(t, refresh = false, delay = false) {
+    const version = ++infoVersion;
+    if (info.hidden || !current) return;
+    info.scrollTop = 0;
+    info.textContent = 'Loading generation data…';
+    const stale = () => version !== infoVersion || current !== t || info.hidden;
+    if (delay) {
+      await sleep(135);
+      if (stale()) return;
+    }
+    let data, partial;
+    try {
+      data = await generationData(t.id, refresh, (d) => {
+        if (stale()) return;
+        drawDetails(d);
+        partial = d;
+      });
+    } catch (error) {
+      data = { ...selectGeneration(), notice: failure(error.status) };
+    }
+    if (stale()) return;
+    if (partial !== data) drawDetails(data);
+    drawContext(data);
   }
 
   // Leave the native collection chooser in charge of destination and confirmation.
@@ -793,7 +1201,7 @@
     const button =
       t.root.querySelector('button[aria-label="More options" i]') ||
       t.root.querySelector('svg.tabler-icon-dots-vertical')?.closest('button');
-    if (!button) return flash('Image menu unavailable. Open the image page with Enter.');
+    if (!button) return flash('Image menu unavailable. Use Open ↗ for the image page.');
     collectionBusy = true;
     const prior = new Set(document.querySelectorAll('[role=menu]'));
     if (current) close(false);
@@ -877,7 +1285,7 @@
       media.addEventListener('click', () => stage.classList.toggle('expanded'));
     }
     media.onerror = () => {
-      if (current === t) flash('Preview unavailable. Enter opens the image page.');
+      if (current === t) flash('Preview unavailable. Use Open ↗ for the image page.');
     };
     media.src = t.src;
     stage.append(media);
@@ -900,7 +1308,7 @@
       attributeFilter: ['class', 'aria-pressed', 'data-variant', 'disabled'],
     });
     syncButtons();
-    generation(t);
+    generation(t, false, true);
     previewTimer = setTimeout(() => {
       if (current !== t || navigator.connection?.saveData) return;
       const list = listing(t.group),
@@ -1020,7 +1428,7 @@
       close();
       return;
     }
-    if (k === 'enter') {
+    if (k === 'page') {
       window.open(t.href, '_blank', 'noopener,noreferrer');
       return;
     }
@@ -1070,8 +1478,8 @@
       return;
     }
     if (!current) open(t);
-    if (k === 'i') {
-      info.hidden = !info.hidden;
+    if (k === 'i' || k === 'enter') {
+      info.hidden = k === 'i' && !info.hidden;
       generation(current);
     }
   }
@@ -1174,7 +1582,9 @@
       route();
       if (!supported() || e.target.closest?.(blocked) || e.target.isContentEditable) return;
       if (current && e.key === 'Tab') {
-        const order = [...ui.querySelectorAll('button:not(:disabled),aside:not([hidden])')];
+        const order = [
+          ...ui.querySelectorAll('button:not(:disabled),aside:not([hidden]),aside a[href]'),
+        ].filter((el) => el.getClientRects().length);
         let i = order.indexOf(ui.activeElement);
         if (i < 0) i = e.shiftKey ? 0 : -1;
         e.preventDefault();
@@ -1192,7 +1602,7 @@
         (k === 'enter' || k === ' ' || k.startsWith('arrow'))
       )
         return;
-      if (current && ui.activeElement?.matches('button') && (k === 'enter' || k === ' ')) return;
+      if (current && ui.activeElement?.matches('button,a[href]') && (k === 'enter' || k === ' ')) return;
       if (!current && !pointer) return;
       const t = current || hovered();
       if (!t || (!current && hidden.has(t.id) && k !== 'h') || ui.querySelector('dialog[open]')) return;
@@ -1275,4 +1685,12 @@
   for (const [key, label] of Object.entries(skipLabels)) {
     GM_registerMenuCommand('Quickview · Toggle ' + label.toLowerCase(), () => toggleSkip(key));
   }
+  GM_registerMenuCommand('Quickview · Clear generation cache', () => {
+    resetMetadata();
+    for (let i = 0; i < 16; i++) GM_setValue(bucket(i), []);
+    infoVersion++;
+    info.replaceChildren();
+    info.hidden = true;
+    flash('Generation cache cleared');
+  });
 })();

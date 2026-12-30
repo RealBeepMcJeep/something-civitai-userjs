@@ -10,7 +10,7 @@ Review images in a Civitai feed without opening a detail page for every image. T
 2. Open the install link above and confirm installation in Violentmonkey. Leave updates enabled.
 3. Reload any Civitai tabs. Pick a model gallery or set your filters on `/images`. Hover an image and press **Space**, or click it. Use **J** and **K** to move through the gallery.
 
-The key bindings are the same on macOS and Windows. Sign in to Civitai on the domain you are using for Civitai reactions or collections. Local dislikes work signed out. No API key is required. Disable other scripts that replace the lightbox or intercept the same keys while using Quickview.
+The key bindings are the same on macOS and Windows. Sign in to Civitai on the domain you are using for generation data, Civitai reactions or collections. Local dislikes work signed out. No API key is required. Disable other scripts that replace the lightbox or intercept the same keys while using Quickview.
 
 ## Controls
 
@@ -29,10 +29,25 @@ The key bindings are the same on macOS and Windows. Sign in to Civitai on the do
 | C | Open Civitai’s collection chooser. Select a collection and confirm there |
 | F | Toggle a local favorite |
 | H | Hide locally and skip in navigation. Hover the hidden tile and press H again to restore it |
-| Enter | Open the image page in a new tab |
+| Enter | Show generation data in Quickview, or retry a failed lookup |
 | Esc | Close the viewer and return to the original scroll position |
 
 Click a still image inside the viewer to switch between fit and zoom. Modified clicks remain available for the browser. The script ignores modified hotkeys, typing fields and held reaction keys. Use the Violentmonkey popup to list local favorites, review dislikes or restore hidden images.
+
+## Generation data
+
+Hover a thumbnail and press **Enter**, or press **Enter** in the lightbox. The details appear alongside the image. **I** toggles the sidebar. Leave it open to inspect each image as you browse. **Open ↗** still opens the native image page in a separate tab when you choose it.
+
+- Expand long prompts and resource lists. **Copy** copies the full prompt even when collapsed. **Copy all** includes both prompts, the displayed generation settings and a resource list.
+- Model names link to their versions. The download arrow opens the version’s Civitai download URL, subject to the usual access rules. Checkpoint, LoRA, strength, sampler, seed and other fields depend on what Civitai supplies.
+- Quickview also shows the creator, upload age, creator stats, content rating and linked tags when available. Follow, tip, message and vote on Civitai itself.
+- **↻** requests fresh details. If you see a sign-in notice, sign in on the current domain and reload the gallery. Private or missing generation settings may remain unavailable.
+
+Quickview reads the same-origin image page in the background with your existing session. It parses only the embedded page data and never mounts the fetched HTML. If the page defers generation details, Quickview requests them separately. It can also request creator stats and image tags. A prompt can appear before those finish. Rapid navigation briefly delays new lookups, and concurrent lookups for the same image share a request.
+
+Successful details can be reused for **24 hours**. The script keeps up to 128 entries in memory and up to 128 in Violentmonkey storage, including prompt text. Persistent entries are keyed by domain, signed-in account ID and image ID. If Quickview cannot match an account on the gallery and detail pages, caching is limited to the tab. Failed lookups, empty results and unusually large entries are not saved. Expired entries are ignored and replaced as cache buckets are reused.
+
+Choose **Violentmonkey → Quickview · Clear generation cache** to remove the stored details for both domains and clear the current tab’s memory cache. Reload other open tabs to discard their memory copies. History, reactions and local ratings are separate. Prompts are excluded from the history CSV.
 
 ## Review a feed
 
@@ -74,7 +89,6 @@ The script stores the image ID in Violentmonkey. It sends no dislike request to 
 - Button colors and messages reflect Civitai’s displayed state. Civitai can roll back a change if the server rejects it. Wait for a pending reaction to finish before toggling it again.
 - C closes the viewer at the selected card and opens the native menu. If the menu text changes, select the collection action manually. No destination is chosen automatically.
 - Local favorites, dislikes and hidden IDs are saved in this script’s Violentmonkey storage. They are shared by both domains in the same browser profile. They are independent of your Civitai account. No analytics, external runtime libraries or background uploads.
-- Generation data is requested when Info is open. Quickview shares pending requests and caches up to 128 successful responses per tab for 30 minutes, including across viewer closes. Reloading clears the cache. Failed requests can be retried by reopening Info. Quickview does not save prompts in persistent storage. Changes to the site’s internal endpoint or permissions can make some metadata unavailable.
 - On long feeds, Quickview scrolls the original page behind the viewer to bring more cards into view. If the site stops loading, close the viewer and scroll normally. On heavily changing feeds, returning to the same scroll offset may show different items.
 
 ## Updates and development
@@ -88,6 +102,7 @@ python -m pip install playwright
 python -m playwright install firefox
 python test_quickview.py
 python test_review.py
+python test_details.py
 ```
 
 The tests use simulated pages, a local storage stub, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.
