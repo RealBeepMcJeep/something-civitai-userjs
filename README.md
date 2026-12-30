@@ -34,7 +34,8 @@ On model pages the native version buttons wrap onto new lines. Each pill shows t
 | 4 | Toggle 😢 Cry |
 | 5 | Toggle 👎 Dislike locally on the hovered image or the image in the viewer |
 | I | Toggle generation data when available |
-| P | Configure Parallax on first use. Once configured, show tags or send a missing original for tagging |
+| , | Open Quickview settings in the viewer |
+| P | Open Parallax settings when off or paused. When on, show tags or send a missing original for tagging |
 | C | Open Civitai’s collection chooser. Select a collection and confirm there |
 | F | Toggle a local favorite |
 | H | Hide locally and skip in navigation. Hover the hidden tile and press H again to restore it |
@@ -45,7 +46,9 @@ Click a still image inside the viewer to switch between fit and zoom. Modified c
 
 ## Parallax image tags (optional)
 
-**Setup** — Choose **Violentmonkey → Quickview · Configure Parallax**, or press **P** over an image. Enter the trusted Feature API origin with its port. Use `http://127.0.0.1:22911` when the server runs on this computer. On a second computer, use the server’s reachable LAN address instead of loopback. Enter only the origin, without a route, credentials or token. The setting lives in Violentmonkey. Configure each browser profile separately, reload other open Civitai tabs, and leave the setting blank to disable it.
+**Setup** — Open **Quickview settings → Parallax**. Enter your trusted Feature API address including its port. Use `http://127.0.0.1:22911` when it runs on this computer. On another computer, use the server’s reachable LAN address. Leave out paths, credentials and tokens. **Test connection** checks `GET /health` without sending an image or a hash. Choose **Save & enable** to apply the address and start lookups. Configure each browser profile separately.
+
+**Recovery** — A failed server connection pauses lookups and keeps the address for editing. Press **P** when paused to reopen settings. Correct the address, test it and choose **Save & enable**. You can also switch **Parallax lookups** off to cancel pending requests in this tab and keep the address, or choose **Forget server** to remove it. Reload other open tabs to apply the change everywhere.
 
 **Browsing** — Open a still image with Space or a click. Quickview requests the original file from Civitai, computes SHA-256 locally, and asks Parallax for existing results. Resizing and recompression change the hash, so a previously indexed preview may differ from the original. The first check can download a larger file than the preview. Signed-in viewers can reuse encrypted file hashes in IndexedDB. The script skips videos, blurred cards, unsupported CDN URLs and thumbnails you simply scroll past.
 
@@ -77,19 +80,23 @@ Each snapshot includes the displayed prompts, parameters, resources, creator det
 - Site scripts share access to IndexedDB, so Quickview encrypts each record with Web Crypto and keeps the key material in Violentmonkey. As with any details you display on the site, the visible panel can be read by page scripts. Clearing browser site data, storage pressure or losing the userscript’s key can make entries unavailable.
 - **Violentmonkey → Quickview · Clear generation cache on [domain]** clears that domain’s stored snapshots across accounts and this tab’s memory. Run it on both sites to clear both databases. Reload any other open tabs to discard their memory copies. History, reactions and local ratings are separate. Prompts are excluded from the history CSV.
 
-## Review a feed
+## Settings and navigation
 
-Use the three switches in the viewer header, or the corresponding commands in the Violentmonkey popup. They start off, work independently and remember their settings. Next and previous skip an image if **any** enabled rule matches. The same rules apply to nearby image preloads. A direct click or Space on a thumbnail always lets you review it, unless you hid it with H.
+Use the sliders icon near **Create** in the site header, **Settings** or the comma key in the viewer, or **Violentmonkey → Quickview · Settings**. The **Browsing** switches save immediately. The viewer buttons and Violentmonkey commands show **On** or **Off**.
 
-| Switch | Which images it skips |
+**Left retraces your path. Right replays it.** If you visited A → C → F, two Left presses take you back to A. Two Right presses return you to F via C, even if you have since reacted to C or changed a skip setting. Only the next Right press searches for a new image using the current filters. At the start of your path, Left can add earlier images without filtering. Hidden images stay hidden. Closing the viewer starts a fresh path next time.
+
+| Switch | When searching forward, skip images that… |
 | --- | --- |
-| Skip opened | Images you have opened in Quickview, including during this session |
-| Skip gallery | Images you saw as thumbnails, even if you never opened them |
-| Skip reacted | Images whose cards show one of your four active native reactions, or that have a local 👎 |
+| Skip opened images | You opened in Quickview, including on previous visits |
+| Skip seen thumbnails | Were at least half visible in the grid for 750 ms, even if never opened |
+| Skip images I reacted to | Show your Like, Heart, Laugh or Cry on the card, or have your local 👎 |
 
-For a first pass through a new model, try **Skip opened** and **Skip reacted** together. Enable **Skip gallery** if you also want to skip thumbnails you glanced at. That can include the grid you just opened the viewer from. The grid stays intact so you can go back to any tile. Disable **Skip opened** to go back through images you just reviewed using the arrow keys.
+Any enabled rule can skip an image. All start off. To review images you have never opened, leave **Skip seen thumbnails** off. Otherwise even the grid you just viewed can count. The switches leave the grid intact and you can still click individual tiles. Native reactions depend on what the signed-in site shows on each card.
 
-Quickview checks the buttons Civitai currently shows. If you are signed out or reaction controls are hidden, the script may only see local dislikes. It does not fetch your account-wide reaction list.
+## Reset viewing history
+
+In **Quickview settings → History**, check the counts and clear **Seen thumbnails**, **Opened in Quickview**, or both. Confirm deletion to reset the selected timestamps on both sites for this browser profile. You can export a CSV first through **Violentmonkey → Quickview · Viewing history**. Clearing history preserves your current path, dislikes, favorites, hidden images, native reactions and cached data. Recording resumes when you return to browsing.
 
 ## What carries across domains
 
@@ -140,6 +147,7 @@ python test_details.py
 python test_cache.py
 python test_parallax.py
 python test_versions.py
+python test_settings.py
 ```
 
 The tests use simulated pages, real IndexedDB, simulated Violentmonkey storage and Parallax requests, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.

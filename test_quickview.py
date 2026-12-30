@@ -6,9 +6,16 @@ SCRIPT = Path(__file__).with_name("civitai-quickview.user.js").read_text()
 STUBS = """
 window.marks = {};
 window.menus = [];
-window.GM_getValue = (k,d)=>marks[k]||d;
+window.GM_getValue = (k,d)=>k in marks?marks[k]:d;
 window.GM_setValue = (k,v)=>marks[k]=v;
-window.GM_registerMenuCommand = (k,fn)=>menus.push(fn);
+window.menuInfo=[];
+window.GM_registerMenuCommand = (caption,fn,opts={})=>{
+  const id=opts.id||caption;
+  let i=menuInfo.findIndex(m=>m.id===id);
+  if(i===-1)i=menus.length;
+  menuInfo[i]={caption,id,...opts};menus[i]=fn;
+  return id;
+};
 window.events=[];
 window.addEventListener("click", e=>{
   const b=e.target.closest('button');

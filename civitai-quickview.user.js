@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.6.0
+// @version      1.7.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -53,7 +53,7 @@
   const ui = host.attachShadow({ mode: 'open' });
   document.body.append(host);
   ui.innerHTML =
-    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><button class="next" data-k="j" aria-label="Next (J or right)">›</button><aside hidden tabindex="0"></aside></main><footer><div id="react"></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
+    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><button class="next" data-k="j" aria-label="Next (J or right)">›</button><aside hidden tabindex="0"></aside></main><footer><div id="react"></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
   const $ = (s) => ui.querySelector(s);
   $('style').textContent = [
     ':host{color-scheme:dark}*{box-sizing:border-box} [hidden]{display:none!important}',
@@ -150,8 +150,12 @@
   function flushViews() {
     clearTimeout(flushTimer);
     flushTimer = 0;
+    if (!pendingViews.size) return;
+    const cutoffs = GM_getValue('history.cleared', [0, 0]);
     const dirty = new Map();
     for (const [id, pair] of pendingViews) {
+      for (const i of [0, 1]) if (pair[i] <= cutoffs[i]) pair[i] = 0;
+      if (!pair[0] && !pair[1]) continue;
       const n = Number(id) % bucketCount;
       if (!dirty.has(n)) dirty.set(n, GM_getValue(historyKey(n), {}));
       const pack = dirty.get(n),
@@ -343,7 +347,19 @@
   });
 
   const skip = { opened: false, gallery: false, reacted: false, ...GM_getValue('skip', {}) };
-  const skipLabels = { opened: 'Skip opened', gallery: 'Skip gallery', reacted: 'Skip reacted' };
+  const skipLabels = {
+    opened: 'Skip opened images',
+    gallery: 'Skip seen thumbnails',
+    reacted: 'Skip images I reacted to',
+  };
+  const skipDescriptions = {
+    opened:
+      'Skip images previously opened in Quickview, including earlier visits. Seeing a thumbnail alone does not count.',
+    gallery:
+      'Skip individual images whose thumbnails were at least half visible for 750 ms. This can include the grid you just opened, even if you never clicked a thumbnail.',
+    reacted:
+      'Skip images with your Like, Heart, Laugh, Cry or local dislike. Native reactions count only when the card shows them. Favorites are unaffected.',
+  };
   const historyLine = document.createElement('small');
   historyLine.id = 'when';
   $('footer').append(historyLine);
@@ -352,11 +368,7 @@
     b.dataset.skip = key;
     b.textContent = label;
     b.setAttribute('aria-pressed', String(skip[key]));
-    b.title = {
-      opened: 'Skip images previously opened in Quickview',
-      gallery: 'Skip thumbnails seen for at least 750 ms',
-      reacted: 'Skip your active Civitai reactions and local dislikes',
-    }[key];
+    b.title = skipDescriptions[key];
     b.addEventListener('click', (e) => {
       if (!e.isTrusted) return;
       toggleSkip(key);
@@ -368,8 +380,8 @@
     stamp++;
     skip[key] = !skip[key];
     GM_setValue('skip', { ...skip });
-    $('[data-skip="' + key + '"]').setAttribute('aria-pressed', String(skip[key]));
-    flash(skipLabels[key] + (skip[key] ? ' on' : ' off'));
+    publishSkip(key);
+    settingsRefresh?.();
   }
   function excluded(t) {
     if (skip.opened || skip.gallery) {
@@ -382,7 +394,7 @@
   function neighbor(list, idx, dir) {
     if (idx < 0) return;
     for (let i = idx + dir; i >= 0 && i < list.length; i += dir) {
-      if (!excluded(list[i])) return list[i];
+      if (!trailIds.has(list[i].id) && (dir < 0 || !excluded(list[i]))) return list[i];
     }
   }
 
@@ -432,7 +444,7 @@
     return box && item(box.querySelector(LINK));
   }
   const live = (t) =>
-    t?.link.isConnected &&
+    t?.link?.isConnected &&
     t.root.contains(t.link) &&
     t.link.pathname.replace(/\/$/, '') === '/images/' + t.id &&
     cardFor(t.link) === t.root;
@@ -473,6 +485,13 @@
         const root = cardFor(a);
         if (!root || active.has(root)) continue;
         active.add(root);
+        if (current?.id === id && !live(current)) {
+          const replacement = item(a);
+          if (replacement?.group === current.group) {
+            Object.assign(current, replacement);
+            bindCard(current);
+          }
+        }
         annotate(root, id);
         let entry = tiles.get(root);
         if (entry?.id !== id || entry.link !== a || entry.button.parentNode !== root) {
@@ -520,6 +539,7 @@
   window.addEventListener('focus', () => {
     buckets.clear();
     reloadDislikes();
+    refreshPreferences();
     refreshMarks();
     syncButtons();
   });
@@ -1344,42 +1364,46 @@
     pxResults = new Map(),
     pxJobs = new Map(),
     pxUploads = new Map();
+
   const pxSetting = 'parallax.origin';
-  let pxOrigin = GM_getValue(pxSetting, ''),
+  let pxSaved = GM_getValue(pxSetting, ''),
+    pxOrigin = GM_getValue('parallax.enabled', true) ? pxSaved : '',
+    pxPaused = !!GM_getValue('parallax.paused', false),
     pxActive,
     pxTimer;
-  function pxConfigure() {
-    const input = window.prompt(
-      'Parallax Feature API origin (trusted server only). Enables automatic original downloads and SHA-256 lookups for opened images. P sends missing files. Leave blank to disable.',
-      pxOrigin || 'http://127.0.0.1:22911',
-    );
-    if (input == null) return;
-    let origin = '';
-    if (input.trim()) {
-      try {
-        const url = new URL(input.trim());
-        if (
-          !/^https?:$/.test(url.protocol) ||
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash ||
-          url.pathname !== '/'
-        )
-          throw Error();
-        origin = url.origin;
-      } catch {
-        window.alert('Enter the server origin only, including http:// or https:// and the port.');
-        return;
-      }
-    }
-    stopParallax(true);
-    pxResults.clear();
-    pxOrigin = origin;
-    GM_setValue(pxSetting, origin);
-    if (current) showParallax(current);
-    flash(origin ? 'Parallax lookup enabled · P sends missing images' : 'Parallax disabled');
+  function checkedOrigin(input) {
+    const url = new URL(input.trim());
+    if (
+      !/^https?:$/.test(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== '/'
+    )
+      throw Error();
+    return url.origin;
   }
+  function applyParallax(address, enabled, persist = true, paused = false) {
+    stopParallax(true);
+    pxUploads.clear();
+    pxResults.clear();
+    pxSaved = address;
+    pxOrigin = enabled ? address : '';
+    pxPaused = paused;
+    if (persist) {
+      GM_setValue(pxSetting, address);
+      GM_setValue('parallax.enabled', !!pxOrigin);
+      GM_setValue('parallax.paused', paused);
+    }
+    if (current) showParallax(current);
+    settingsRefresh?.();
+  }
+  function pauseServer() {
+    applyParallax(pxSaved, false, true, true);
+    if (current) flash('Parallax paused after a server error. Press P to fix the address.');
+  }
+
   function pxSource(t) {
     if (t.video) return null;
     const u = new URL(t.src);
@@ -1405,7 +1429,7 @@
     return { url: u.href, key: ['parallax', cacheKey(t.id), parts[1], parts[2]].join('/') };
   }
   function pxCheck(job) {
-    if (job.cancel.signal.aborted || job.origin !== pxOrigin) throw Error('Cancelled');
+    if (job.cancel.signal.aborted || (!job.probe && job.origin !== pxOrigin)) throw Error('Cancelled');
   }
   function pxRequest(job, url, method, headers, data, isImage = false) {
     pxCheck(job);
@@ -1438,7 +1462,7 @@
         data,
         anonymous: true,
         responseType: 'arraybuffer',
-        timeout: isImage ? 60000 : 30000,
+        timeout: job.probe ? 5000 : isImage ? 60000 : 15000,
         onprogress: (event) => {
           if (event.loaded > limit || event.total > limit) {
             done(reject, Error(isImage ? 'Original exceeds 100 MiB' : 'Parallax response too large'));
@@ -1465,13 +1489,22 @@
     if (body !== undefined) headers['Content-Type'] = type;
     const data = type === 'application/json' ? JSON.stringify(body) : body;
     for (let attempt = 0; ; attempt++) {
-      const r = await pxRequest(job, job.origin + '/v1/' + path, method, headers, data);
+      let r;
+      try {
+        r = await pxRequest(job, job.origin + '/v1/' + path, method, headers, data);
+      } catch (error) {
+        job.serverError = true;
+        throw error;
+      }
       let json;
       try {
         json = JSON.parse(new TextDecoder().decode(r.response));
       } catch {}
       if (r.status >= 200 && r.status < 300) {
-        if (!json || typeof json !== 'object') throw Error('Unexpected Parallax response');
+        if (!json || typeof json !== 'object') {
+          job.serverError = true;
+          throw Error('Unexpected Parallax response');
+        }
         return json;
       }
       if ([429, 503].includes(r.status) && attempt < 3) {
@@ -1486,6 +1519,8 @@
           continue;
         }
       }
+      if (path === 'features/lookup' || [401, 403, 404].includes(r.status) || r.status >= 500)
+        job.serverError = true;
       const reason = String(json?.error?.code || '')
         .replace(/[^a-z0-9_-]/gi, '')
         .slice(0, 50);
@@ -1597,9 +1632,13 @@
       sha256: [job.sha],
       tags: { minScore: 0.35, limit: 50 },
     });
+    job.serverError = true;
     const result = response.results?.find((r) => r.sha256 === job.sha);
     if (!result?.models) throw Error('Unexpected Parallax lookup response');
-    if (result.validation === 'invalid') throw Error('Parallax rejected this image');
+    if (result.validation === 'invalid') {
+      job.serverError = false;
+      throw Error('Parallax rejected this image');
+    }
     const offered = pxModels.map(([id]) => result.models[id]).filter(Boolean);
     if (!offered.length) throw Error('Neither tagger is available');
     if (
@@ -1610,6 +1649,7 @@
       )
     )
       throw Error('Unexpected tagger response');
+    job.serverError = false;
     job.models = result.models;
     return {
       pending: offered.some((m) => m.status === 'pending'),
@@ -1799,6 +1839,7 @@
     pxRun(job, refresh)
       .catch((error) => {
         if (job.cancel.signal.aborted) return;
+        if (job.serverError) return pauseServer();
         job.error = error.message || 'Parallax failed';
         pxStatus(job, 'Retry');
       })
@@ -1829,7 +1870,11 @@
   }
   function showParallax(t) {
     stopParallax();
-    if (!pxOrigin) return;
+    if (!pxOrigin) {
+      pxButton.textContent = pxPaused ? 'P · Paused' : 'P · Set up';
+      pxButton.title = 'Open Parallax settings';
+      return;
+    }
     const source = pxSource(t);
     if (!source) {
       pxButton.title = 'Parallax requires an unblurred Civitai still image';
@@ -1849,7 +1894,7 @@
   }
   function parallaxKey(t) {
     if (!pxOrigin) {
-      pxConfigure();
+      openSettings('server');
       return;
     }
     if (!pxSource(t)) return flash('Parallax needs a supported Civitai still image.');
@@ -1924,6 +1969,67 @@
     }
     return image;
   }
+
+  // A viewer session has a two-way path. Keep URLs and offsets, never old
+  // card DOM trees. Virtualized feeds may recycle every card behind us.
+  let trail = [],
+    cursor = -1;
+  const trailIds = new Set();
+  function resetTrail() {
+    trail = [];
+    trailIds.clear();
+    cursor = -1;
+  }
+  function addStop(t, dir = 1) {
+    const { id, src, video, href } = t;
+    const entry = { id, src, video, href, scroll: origin.el.scrollTop };
+    if (dir < 0) trail.unshift(entry);
+    else trail.push(entry);
+    cursor = dir < 0 ? 0 : trail.length - 1;
+    trailIds.add(id);
+    render(t);
+  }
+  function trailIndex(dir, start = cursor) {
+    for (let i = start + dir; i >= 0 && i < trail.length; i += dir) {
+      if (!hidden.has(trail[i].id)) return i;
+    }
+    return -1;
+  }
+  function bindCard(t) {
+    reactionWatch.disconnect();
+    if (live(t))
+      reactionWatch.observe(t.root, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['class', 'aria-pressed', 'data-variant', 'disabled'],
+      });
+    syncButtons();
+  }
+  function replay(index) {
+    const entry = trail[index],
+      group = current.group;
+    cursor = index;
+    const card = listing(group).find((t) => t.id === entry.id);
+    if (card) center(card);
+    else origin.el.scrollTo({ top: entry.scroll, behavior: 'instant' });
+    render(card || { ...entry, group, link: null, root: null });
+    if (!card) queueMarks();
+  }
+  function warmNeighbors(t) {
+    if (current !== t || navigator.connection?.saveData) return;
+    const list = listing(t.group);
+    const nextIndex = trailIndex(1);
+    const prevIndex = trailIndex(-1);
+    const ahead = nextIndex < 0 ? -1 : trailIndex(1, nextIndex);
+    const position = (id) => list.findIndex((a) => a.id === id);
+    const next = trail[nextIndex] || neighbor(list, position(t.id), 1);
+    const second = trail[ahead] || (next && neighbor(list, position(next.id), 1));
+    for (const card of [next, trail[prevIndex] || neighbor(list, position(t.id), -1), second]) {
+      if (card && !card.video) prime(sharp(card.src));
+    }
+  }
+
   function render(t) {
     current = t;
     const [lastGrid, lastOpen] = times(t.id);
@@ -1963,27 +2069,10 @@
           /* Keep the loaded thumbnail. */
         });
     }
-    reactionWatch.disconnect();
-    reactionWatch.observe(t.root, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['class', 'aria-pressed', 'data-variant', 'disabled'],
-    });
-    syncButtons();
+    bindCard(t);
     generation(t, false, true);
     showParallax(t);
-    previewTimer = setTimeout(() => {
-      if (current !== t || navigator.connection?.saveData) return;
-      const list = listing(t.group),
-        idx = list.findIndex((a) => a.id === t.id);
-      if (idx < 0) return;
-      const next = neighbor(list, idx, 1);
-      const second = next && neighbor(list, list.indexOf(next), 1);
-      for (const card of [next, neighbor(list, idx, -1), second]) {
-        if (card && !card.video) prime(sharp(card.src));
-      }
-    }, 135);
+    previewTimer = setTimeout(() => warmNeighbors(t), 135);
   }
   function open(t) {
     if (!live(t)) return;
@@ -1994,12 +2083,14 @@
     pauseGrid();
     viewer.hidden = false;
     viewer.focus({ preventScroll: true });
-    render(t);
+    resetTrail();
+    addStop(t);
   }
   function close(restore = true) {
     if (!current) return;
     stamp++;
     current = null;
+    resetTrail();
     stopParallax();
     clearTimeout(previewTimer);
     infoVersion++;
@@ -2032,22 +2123,34 @@
   async function move(dir, from = current) {
     if (!from) return;
     const token = ++stamp;
+    if (current) {
+      const index = trailIndex(dir);
+      if (index >= 0) {
+        replay(index);
+        return;
+      }
+    }
     let last = from;
     // Move the search anchor through skipped cards so a whole screen of
     // excluded thumbnails can scroll out and make room for new results.
     const visited = new Set([from.id]);
     const scroller = origin?.el || scrollParent(from.root);
     const before = scroller.scrollTop;
-    const filtersActive = skip.opened || skip.gallery || skip.reacted;
+    const filtersActive = dir > 0 && (skip.opened || skip.gallery || skip.reacted);
     for (let i = 0; i < 26 && token === stamp; i++) {
       const list = listing(last.group);
       const idx = list.findIndex((t) => t.id === last.id);
       if (idx >= 0) last = list[idx];
       const next = neighbor(list, idx, dir);
       if (next) {
-        if (current) render(next);
-        else open(next);
-        center(next);
+        if (current) {
+          center(next);
+          addStop(next, dir);
+        } else {
+          open(next);
+          center(next);
+          trail[cursor].scroll = scroller.scrollTop;
+        }
         return;
       }
       if (filtersActive && idx >= 0 && list[idx + dir]) {
@@ -2061,7 +2164,7 @@
         }
       }
       if (i === 0) center(last);
-      if (i === 4 && dir > 0 && last.root.closest('[data-masonry-item]')) {
+      if (i === 4 && dir > 0 && last.root?.closest('[data-masonry-item]')) {
         const el = origin?.el || scrollParent(last.root);
         el.scrollBy({ top: Math.min(260, el.clientHeight * 0.3), behavior: 'instant' });
       }
@@ -2093,6 +2196,7 @@
       close();
       return;
     }
+    if (k === 'settings' || k === ',') return openSettings();
     if (k === 'page') {
       window.open(t.href, '_blank', 'noopener,noreferrer');
       return;
@@ -2113,17 +2217,22 @@
       return;
     }
     if (k === 'h') {
-      let next;
-      if (current && !hidden.has(t.id)) {
-        const list = listing(t.group),
-          i = list.findIndex((x) => x.id === t.id);
-        if (i >= 0) next = neighbor(list, i, 1) || neighbor(list, i, -1);
-      }
+      const forward = trailIndex(1),
+        back = trailIndex(-1);
+      const list = current ? listing(t.group) : [];
+      const i = list.findIndex((x) => x.id === t.id);
+      const next = neighbor(list, i, 1);
+      const previous = neighbor(list, i, -1);
       toggle(hidden, 'hidden', t.id);
       if (current && hidden.has(t.id)) {
-        if (next) {
-          render(next);
+        if (forward >= 0) replay(forward);
+        else if (next) {
           center(next);
+          addStop(next);
+        } else if (back >= 0) replay(back);
+        else if (previous) {
+          center(previous);
+          addStop(previous, -1);
         } else close();
       }
       flash((hidden.has(t.id) ? 'Hidden locally' : 'Restored') + '  ·  #' + t.id);
@@ -2133,7 +2242,8 @@
       move(['arrowright', 'arrowdown', 'j'].includes(k) ? 1 : -1, t);
       return;
     }
-    if (!live(t)) return flash('Card no longer loaded. Close and reopen it.');
+    if (!live(t) && (current !== t || !['p', 'i', 'enter'].includes(k)))
+      return flash('Card no longer loaded. Close and reopen it.');
     if (k === 'p') return parallaxKey(t);
     if (k === 'c') {
       collection(t);
@@ -2516,6 +2626,7 @@
     'h',
     'c',
     'p',
+    ',',
     'i',
   ]);
   window.addEventListener(
@@ -2548,6 +2659,7 @@
       }
       if (e.shiftKey) return;
       const k = e.key.toLowerCase();
+      if (k === ',' && !current) return;
       if (!commands.has(k) || (!current && (k === 'escape' || nativeOverlay()))) return;
       if (
         !current &&
@@ -2627,6 +2739,379 @@
     ui.append(dlg);
     dlg.showModal();
   }
+
+  // Violentmonkey can update a command's caption by ID, but the popup
+  // doesn't supply a switch widget. Keep both surfaces in sync.
+  let settingsRefresh;
+  function publishSkip(key) {
+    const label = skipLabels[key];
+    const state = skip[key] ? 'On' : 'Off';
+    const button = $('[data-skip="' + key + '"]');
+    button.setAttribute('aria-pressed', String(skip[key]));
+    button.textContent = label + ' · ' + state;
+    GM_registerMenuCommand('Quickview · ' + state + ' · ' + label, () => toggleSkip(key), {
+      id: 'cq-skip-' + key,
+      autoClose: false,
+      title: skipDescriptions[key],
+    });
+  }
+  function refreshPreferences() {
+    const values = GM_getValue('skip', {});
+    for (const key of Object.keys(skip)) {
+      if (skip[key] !== !!values[key]) {
+        skip[key] = !!values[key];
+        publishSkip(key);
+      }
+    }
+    const saved = GM_getValue(pxSetting, '');
+    const enabled = saved && GM_getValue('parallax.enabled', true);
+    if (saved !== pxSaved || !!enabled !== !!pxOrigin) applyParallax(saved, !!enabled, false);
+    settingsRefresh?.();
+  }
+  function viewRecords(clear = -1) {
+    let thumbnails = 0,
+      opened = 0,
+      total = 0;
+    if (clear >= 0) {
+      clearTimeout(flushTimer);
+      flushTimer = 0;
+      pendingViews.clear();
+      buckets.clear();
+      const cutoffs = GM_getValue('history.cleared', [0, 0]);
+      for (const i of [0, 1]) if (clear === 2 || clear === i) cutoffs[i] = Date.now();
+      GM_setValue('history.cleared', cutoffs);
+    }
+    for (let n = 0; n < bucketCount; n++) {
+      const pack = GM_getValue(historyKey(n), {});
+      let changed = false;
+      for (const [id, pair] of Object.entries(pack)) {
+        if (clear >= 0) {
+          if (clear !== 1) pair[0] = 0;
+          if (clear !== 0) pair[1] = 0;
+          if (!pair[0] && !pair[1]) delete pack[id];
+          changed = true;
+        }
+        if (pair[0]) thumbnails++;
+        if (pair[1]) opened++;
+        if (pair[0] || pair[1]) total++;
+      }
+      if (changed) GM_setValue(historyKey(n), pack);
+    }
+    if (clear >= 0 && current) {
+      const pair = times(current.id);
+      historyLine.textContent =
+        'Last in gallery  ' + when(pair[0]) + '   ·   Last opened  ' + when(pair[1]);
+    }
+    return [thumbnails, opened, total];
+  }
+  const sliders =
+    '<svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>';
+  function mountSettings() {
+    const header = document.querySelector('header');
+    if (!header) return;
+    const anchors = [...header.querySelectorAll('button[aria-label="More create options" i]')].map(
+      (b) => b.parentElement,
+    );
+    if (!anchors.length) {
+      const b = header.querySelector(
+        'button[aria-label*="notification" i],button[aria-label="Menu" i],button:has(svg.tabler-icon-bell)',
+      );
+      if (b) anchors.push(b);
+    }
+    for (const anchor of anchors) {
+      if (!anchor?.parentElement || anchor.parentElement.querySelector(':scope > [data-cq-settings]'))
+        continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('aria-label', 'Quickview settings');
+      b.title = 'Quickview settings';
+      b.dataset.cqSettings = '';
+      b.innerHTML = sliders;
+      b.onclick = (e) => {
+        if (e.isTrusted) {
+          e.preventDefault();
+          e.stopPropagation();
+          openSettings();
+        }
+      };
+      anchor.after(b);
+    }
+  }
+  css.textContent +=
+    'header [data-cq-settings]{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;padding:0;color:inherit;background:transparent;border:0;border-radius:8px;cursor:pointer}header [data-cq-settings]:hover{background:#8883;color:var(--mantine-color-blue-text,#72befe)}';
+  const headerWatch = new MutationObserver((records) => {
+    if (
+      records.some(
+        (r) =>
+          r.target.closest?.('header') ||
+          [...r.addedNodes].some(
+            (n) => n.nodeType === 1 && (n.matches('header') || n.querySelector('header')),
+          ),
+      )
+    )
+      mountSettings();
+  });
+  headerWatch.observe(document.body, { childList: true, subtree: true });
+  mountSettings();
+
+  $('style').textContent +=
+    '#preferences{background:#15191f;border:1px solid #3b424e;border-radius:17px;width:min(575px,94vw);padding:0;max-height:90vh;overflow:auto;overscroll-behavior:contain;pointer-events:auto;color:#edf1f6;box-shadow:0 25px 90px #0009}#preferences::backdrop{background:#05070bc7}';
+  function openSettings(tab = 'browse') {
+    if (ui.querySelector('dialog[open]')) return;
+    stamp++;
+    pauseGrid();
+    refreshPreferences();
+    const dialog = add(ui, 'dialog');
+    dialog.id = 'preferences';
+    dialog.setAttribute('aria-label', 'Quickview settings');
+    // Keep the editable LAN address out of the page's ordinary DOM queries.
+    const panel = add(dialog, 'div').attachShadow({ mode: 'closed' });
+    const get = (s) => panel.querySelector(s);
+    panel.innerHTML = `
+      <style>
+      *{box-sizing:border-box}
+      :host{display:block;font:14px/1.45 system-ui,sans-serif;color:#eef2f6;color-scheme:dark}
+      .top,nav,.line,.row,.bottom{display:flex;align-items:center;gap:10px}
+      .top{padding:20px 22px 14px}.top svg{color:#8ae3d0}
+      h2{font-size:19px;margin:0;letter-spacing:-.02em}
+      h3{font-size:15px;margin:0 0 5px}
+      .space{flex:1;min-width:0}
+      button,input{font:inherit;color:inherit;border-radius:8px;padding:7px 12px;background:#262d37;border:1px solid #434c5a}
+      button{cursor:pointer;font-weight:550;font-size:13px}
+      button:hover{background:#333f4c}button:disabled{opacity:.45;cursor:default}
+      button:focus-visible,input:focus-visible{outline:2px solid #8ae3d0;outline-offset:3px}
+      nav{padding:0 22px;gap:22px;border-bottom:1px solid #353c46}
+      nav button,.x{background:transparent;border:none;padding:9px 0;color:#a8b3c3;border-radius:0}
+      nav button{border-bottom:2px solid transparent}
+      nav button:hover,.x:hover{background:none;color:white}
+      nav button[aria-pressed=true]{color:#94ead7;border-color:#79d8c4}
+      .x{font-size:21px;line-height:1;padding:4px}
+      article{padding:20px 22px 10px}
+      p{color:#b1bccb;font-size:13px;margin:4px 0 0}
+      .note{padding:12px 14px;border-radius:10px;background:#202b32;color:#cee1e8;margin:0 0 5px}
+      .row{padding:15px 0;justify-content:space-between}
+      .row+.row{border-top:1px solid #303741}
+      .row b{font-weight:600}
+      [role=switch]{background:none;border:0;display:flex;gap:8px;align-items:center;font-size:12px;color:#b4becd;padding:7px 1px}
+      [role=switch] i{width:38px;height:22px;background:#495461;border-radius:16px;padding:3px}
+      [role=switch] i:before{content:"";background:#f7fbff;display:block;width:16px;height:16px;border-radius:50%}
+      [role=switch][aria-checked=true]{color:#93e6d3}
+      [role=switch][aria-checked=true] i{background:#70d6bd}
+      [role=switch][aria-checked=true] i:before{transform:translateX(16px);background:#112b28}
+      .bottom{padding:14px 22px;border-top:1px solid #353c46;justify-content:flex-end}
+      .primary{background:#84dec9;color:#102d28;border-color:transparent}
+      .primary:hover{background:#a3f1df}
+      .danger{color:#ffa6a4;background:#302329;border-color:#644049}
+      .danger:hover{background:#502d36}
+      input{background:#0f141a;width:100%;margin:6px 0 10px}
+      label{display:block;font-weight:600;font-size:13px}
+      .line{flex-wrap:wrap}.quiet{font-size:12px;color:#a7b3c0}
+      [role=status]{font-size:13px;min-height:18px;margin:10px 0;overflow-wrap:anywhere;color:#9fe3d5}
+      [role=status].bad{color:#ffb5a6}
+      [hidden]{display:none!important}
+      #verify{background:#2d2228;padding:12px;border-radius:10px;margin-bottom:8px}
+      #verify p{margin-bottom:10px}
+      </style>
+      <div class="top"><h2 class="space">Quickview settings</h2><button class="x" aria-label="Close settings">×</button></div>
+      <nav><button data-page="browse">Browsing</button><button data-page="history">History</button><button data-page="server">Parallax</button></nav>
+      <article id="browse">
+        <h3>Skip when finding new images</h3>
+        <p class="note">← Back and → Forward replay your path. These filters apply only when you move past the last image in that path. Any enabled filter can skip an image.</p>
+      </article>
+      <article id="history">
+        <h3>Viewing history</h3>
+        <p>Shared across civitai.com and civitai.red in this browser profile. Clearing timestamps preserves ratings, favorites, hidden images, cached data and the current back/forward path.</p>
+        <div id="counts"></div>
+        <div id="verify" hidden><b></b><p>This cannot be undone. Images you view after closing settings will be recorded again.</p><div class="line"><button id="cancel">Cancel</button><button id="confirm" class="danger">Confirm deletion</button></div></div>
+        <div id="cleared" role="status"></div>
+      </article>
+      <article id="server">
+        <div id="control"></div>
+        <label for="endpoint">Feature API address</label>
+        <input id="endpoint" type="url" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:22911">
+        <div class="line"><button id="test">Test connection</button><button id="apply" class="primary">Save &amp; enable</button><button id="forget" class="danger">Forget server</button></div>
+        <div role="status" id="serverStatus"></div>
+        <p>Use a trusted address with its port. Loopback works only on the computer running Parallax. Test checks /health without sending an image or hash.</p>
+        <p>When enabled, opening a still image downloads its original to check its SHA-256. Only P or Analyze can submit missing image bytes. Turning this off cancels Quickview’s pending requests.</p>
+      </article>
+      <div class="bottom"><span class="quiet space">Switches save immediately</span><button class="primary" id="done">Done</button></div>
+    `;
+    get('.top').insertAdjacentHTML('afterbegin', sliders);
+    function on(button, fn) {
+      button.onclick = (e) => {
+        if (e.isTrusted) fn();
+      };
+    }
+    function switchRow(parent, label, desc, change) {
+      const row = add(parent, 'div', 'row');
+      const text = add(row, 'div', 'space');
+      add(text, 'b', '', label);
+      add(text, 'p', '', desc);
+      const btn = add(row, 'button');
+      btn.setAttribute('role', 'switch');
+      btn.setAttribute('aria-label', label);
+      const status = add(btn, 'span');
+      add(btn, 'i');
+      on(btn, change);
+      return (value) => {
+        btn.setAttribute('aria-checked', String(!!value));
+        status.textContent = value ? 'On' : 'Off';
+      };
+    }
+    const switches = Object.keys(skip).map((key) => {
+      const set = switchRow(get('#browse'), skipLabels[key], skipDescriptions[key], () => toggleSkip(key));
+      return () => set(skip[key]);
+    });
+    const field = get('#endpoint');
+    field.value = pxSaved || 'http://127.0.0.1:22911';
+    const report = (msg, bad = false) => {
+      get('#serverStatus').textContent = msg;
+      get('#serverStatus').classList.toggle('bad', bad);
+    };
+    let probe;
+    function cancelProbe() {
+      probe?.abort();
+      probe = null;
+      get('#test').disabled = false;
+    }
+    function target() {
+      try {
+        return checkedOrigin(field.value);
+      } catch {
+        report(
+          'Enter http:// or https:// and the host with its port. Leave out paths and credentials.',
+          true,
+        );
+        field.focus();
+      }
+    }
+    function enable() {
+      const address = target();
+      if (!address) return;
+      cancelProbe();
+      field.value = address;
+      applyParallax(address, true);
+      report('Saved. Automatic lookups are on.');
+    }
+    const setServer = switchRow(
+      get('#control'),
+      'Parallax lookups',
+      'Turn off to stop all Parallax requests and keep the saved address.',
+      () => {
+        if (!pxOrigin) return enable();
+        cancelProbe();
+        applyParallax(pxSaved, false);
+        report('Off. No new lookups will run.');
+      },
+    );
+    settingsRefresh = () => {
+      switches.forEach((sync) => sync());
+      setServer(pxOrigin);
+      get('#forget').disabled = !pxSaved;
+      if (pxPaused)
+        report('Paused after a server error. Check the address, test it, then save to resume.', true);
+    };
+    settingsRefresh();
+    field.oninput = () => {
+      cancelProbe();
+      report('Address edited. Use Save & enable to apply it.');
+    };
+    on(get('#apply'), enable);
+    on(get('#forget'), () => {
+      cancelProbe();
+      applyParallax('', false);
+      field.value = '';
+      report('Server address removed. Parallax is off.');
+    });
+    on(get('#test'), async () => {
+      const address = target();
+      if (!address) return;
+      const check = (probe = new AbortController());
+      get('#test').disabled = true;
+      report('Checking the Feature API…');
+      try {
+        const r = await pxRequest(
+          { origin: address, cancel: check, probe: true },
+          address + '/health',
+          'GET',
+          {},
+        );
+        if (check.signal.aborted) return;
+        const data = JSON.parse(new TextDecoder().decode(r.response));
+        if (r.status !== 200 || data.status !== 'ok' || data.service !== 'feature-api') throw Error();
+        report(
+          'Feature API is reachable. ' +
+            (address === pxOrigin ? 'Lookups are on.' : 'Use Save & enable to start lookups.'),
+        );
+      } catch {
+        if (!check.signal.aborted)
+          report(
+            'No healthy Feature API responded. Check the address, port and network permissions.',
+            true,
+          );
+      } finally {
+        if (probe === check) cancelProbe();
+      }
+    });
+    let choice = -1;
+    function showCounts(counts = viewRecords()) {
+      const group = get('#counts');
+      group.replaceChildren();
+      for (const [i, name] of ['Seen thumbnails', 'Opened in Quickview', 'All viewed images'].entries()) {
+        const row = add(group, 'div', 'row');
+        add(row, 'b', 'space', name + ' · ' + counts[i].toLocaleString());
+        const btn = add(row, 'button', 'danger', i === 2 ? 'Clear both' : 'Clear');
+        btn.setAttribute('aria-label', 'Clear ' + name.toLowerCase());
+        btn.disabled = !counts[i];
+        on(btn, () => {
+          choice = i;
+          get('#cleared').textContent = '';
+          get('#verify').hidden = false;
+          const what = ['thumbnail sightings', 'Quickview opening times', 'both timestamps'][i];
+          get('#verify b').textContent =
+            'Clear ' +
+            what +
+            ' for ' +
+            counts[i].toLocaleString() +
+            (counts[i] === 1 ? ' image?' : ' images?');
+          get('#cancel').focus();
+        });
+      }
+    }
+    on(get('#cancel'), () => {
+      choice = -1;
+      get('#verify').hidden = true;
+    });
+    on(get('#confirm'), () => {
+      if (choice === -1) return;
+      showCounts(viewRecords(choice));
+      get('#verify').hidden = true;
+      choice = -1;
+      get('#cleared').textContent = 'Selected history cleared on both domains.';
+    });
+    function select(name) {
+      for (const b of panel.querySelectorAll('[data-page]'))
+        b.setAttribute('aria-pressed', String(name === b.dataset.page));
+      for (const page of panel.querySelectorAll('article')) page.hidden = page.id !== name;
+      get('#verify').hidden = true;
+      choice = -1;
+      if (name === 'history') showCounts();
+      dialog.scrollTop = 0;
+    }
+    for (const b of panel.querySelectorAll('[data-page]')) on(b, () => select(b.dataset.page));
+    select(tab);
+    on(get('#done'), () => dialog.close());
+    on(get('.x'), () => dialog.close());
+    dialog.onclose = () => {
+      cancelProbe();
+      settingsRefresh = null;
+      dialog.remove();
+      if (current) viewer.focus({ preventScroll: true });
+      else resumeGrid();
+    };
+    dialog.showModal();
+  }
+
   GM_registerMenuCommand('Quickview · Local favorites', () => {
     close();
     library(stars, 'Local favorites', 'stars');
@@ -2641,10 +3126,8 @@
     library(dislikes, 'Local dislikes', 'dislikes');
   });
   GM_registerMenuCommand('Quickview · Viewing history', historyDialog);
-  for (const [key, label] of Object.entries(skipLabels)) {
-    GM_registerMenuCommand('Quickview · Toggle ' + label.toLowerCase(), () => toggleSkip(key));
-  }
-  GM_registerMenuCommand('Quickview · Configure Parallax', pxConfigure);
+  GM_registerMenuCommand('Quickview · Settings', () => openSettings());
+  for (const key of Object.keys(skipLabels)) publishSkip(key);
   GM_registerMenuCommand('Quickview · Clear generation cache on ' + location.hostname, async () => {
     resetMetadata();
     stopParallax(true);

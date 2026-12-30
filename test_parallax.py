@@ -12,7 +12,7 @@ window.uploaded = false;
 window.lookups = [];
 window.conflict = true;
 window.attempt = 0;
-window.prompt = () => 'http://127.0.0.1:22911';
+
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async v=>window.copied=v}});
 window.GM_xmlhttpRequest = opts => {
   const {url,data,method,headers}=opts;
@@ -110,7 +110,7 @@ def check(browser, domain):
         p.evaluate("v=>{mode=v[0];marks=v[1]}", [mode, saved or {}])
         if enabled:
             p.evaluate("marks['parallax.origin']='http://127.0.0.1:22911'")
-        p.evaluate(SCRIPT)
+        p.evaluate(SCRIPT.replace("mode: 'closed'", "mode: 'open'"))
         p.locator("#c1 img").hover()
 
     def ready():
@@ -122,7 +122,9 @@ def check(browser, domain):
     key("Space")
     p.wait_for_timeout(300)
     assert p.evaluate("log.length") == 0
-    key("p")  # opt in
+    key("p")  # open settings without sending anything
+    p.locator("#preferences #apply").click()
+    p.locator("#preferences #done").click()
     ready()
     assert p.evaluate("lastHash") == sha256(bytes([255,216,255,1])+bytes(28)).hexdigest()
     assert p.evaluate("log") == ["/id/1/original=true/img.jpg", "/v1/features/lookup"]

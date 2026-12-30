@@ -56,20 +56,26 @@ def review(browser,domain):
     assert state(6)==[0,0] and not p.evaluate('requests')
     skip('gallery')
     key('k')
-    at(4)
+    at(1)
     skip('opened')
     key('j')
+    at(5)  # forward replays the path, even with skip opened on
+    key('j')
     at(6)
-    skip('opened')
     key('k')
     at(5)
+    skip('opened')
     skip('reacted')
     press(6,'Heart')
+    key('j')
+    at(6)  # existing path wins over the new reaction
     key('j')
     at(7)
     key('5')
     key('k')
-    at(5)
+    at(6)
+    key('j')
+    at(7)
     key('j')
     at(8)
     # Local thumbs down and all active native buttons clear without adding any.
@@ -134,7 +140,7 @@ def review(browser,domain):
     assert 'last_gallery_utc,last_quickview_utc' in csv and '8,,' in csv
     ui.locator('#done').click()
     # Restore the same userscript storage on the other origin.
-    p.evaluate('menus[4]()')
+    p.evaluate("menus[menuInfo.findIndex(m=>m.id==='cq-skip-opened')]()")
     saved=p.evaluate('marks')
     p.goto(url.replace('civitai.'+domain,'civitai.'+('com' if domain=='red' else 'red')))
     p.evaluate('data=>window.marks=data',saved)
