@@ -591,6 +591,45 @@ def parallax_offline(browser, domain):
     finish(p)
 
 
+def odd_names(browser, domain):
+    """A creator's file name can contain slashes. Only the kind of media decides what is tagged."""
+    base = "https://image.civitai.com/acct/uuid{0}/{1}/{2}"
+    pics = {1: base.format(1, "width=450,optimized=true", "/5405e96b-0.jpeg"),
+            2: base.format(2, "fit=cover,width=450,metadata=none", "my/folder/art, v2.jpeg"),
+            3: base.format(3, "anim=false,transcode=true,width=450,skip=4", "clip.jpeg")}
+    cards = "".join(tile(i, "feed").replace(f"https://image.civitai.com/id/{i}/width=450/img.jpg", src)
+                    for i, src in pics.items())
+    clip = base.format(4, "transcode=true,width=450,optimized=true", "/film.webm")
+    cards += re.sub(r"<img[^>]*>", f'<video src="{clip}" width="220" height="230"></video>', tile(4, "feed"))
+    seed = """marks['parallax.origin']='http://px.test:1';window.asked=[];
+      window.GM_xmlhttpRequest=o=>{asked.push(o.url);Promise.resolve().then(()=>{
+        if(o.url.includes('image.civitai'))return o.onload({status:200,response:Uint8Array.from([255,216,255,asked.length]).buffer});
+        const sha=JSON.parse(o.data).sha256[0];
+        o.onload({status:200,response:new TextEncoder().encode(JSON.stringify({results:[{sha256:sha,models:{'pixai-v1':{status:'ready',tags:[{tag:'moon',score:.9}]}}}]})).buffer});
+      });return {abort(){o.onabort()}}};"""
+    p = load(browser, domain, STYLE + cards + "</main>", seed)
+    p.route("**/*.webm", lambda r: None)  # still loading
+    button = p.locator('#civitai-quickview [data-k="p"]')
+    said = p.locator("#civitai-quickview output")
+    p.locator("a").first.click()
+    expect(button).to_have_text("P · Tags")
+    p.wait_for_function("asked.length===2")
+    p.keyboard.press("j")
+    p.wait_for_function("asked.length===4")
+    files = p.evaluate("asked.filter(u=>u.includes('image.civitai'))")
+    assert files == ["https://image.civitai.com/acct/uuid1/original=true/5405e96b-0.jpeg",
+                     "https://image.civitai.com/acct/uuid2/original=true/art,%20v2.jpeg"], files
+    for why in ("frame from a video", "This is a video"):
+        p.keyboard.press("j")
+        p.keyboard.press("p")
+        expect(said).to_contain_text(why)
+    assert len(p.evaluate("asked")) == 4
+    # The full-size video, not the card's preview.
+    expect(p.locator("#civitai-quickview #stage video")).to_have_attribute(
+        "src", "https://image.civitai.com/acct/uuid4/transcode=true,original=true/film.webm")
+    finish(p)
+
+
 def front(browser, domain):
     """The front page is one gallery, across blocks that hold no images."""
     block = lambda ids: '<section class="x_queries" style="display:flex;gap:30px">' + "".join(tile(i, "feed") for i in ids) + "</section>"
@@ -715,6 +754,7 @@ def run(browser, domain):
     resource_names(browser, domain)
     post_images(browser, domain)
     parallax_offline(browser, domain)
+    odd_names(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 

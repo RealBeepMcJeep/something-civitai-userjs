@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.14.0
+// @version      1.14.1
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -2011,29 +2011,27 @@
     if (current) flash('Parallax paused. The address did not accept the lookup. Press P to check it.');
   }
 
+  // [account, file, options, name] of a Civitai media address. The name is the creator's and can
+  // itself contain slashes. The server ignores it.
+  function mediaParts(url) {
+    const [, account, file, options, ...name] = url.pathname.split('/');
+    const word = /^[\w-]+$/;
+    if (!/^image\.civitai\.(com|red)$/.test(url.hostname) || url.username || url.password || url.port) return null;
+    if (!word.test(account) || !word.test(file) || !/^\w+=/.test(options || '') || !name.at(-1)) return null;
+    return { account, file, options, name: name.at(-1) };
+  }
+  // The original of a still image, or the reason there is none.
   function pxSource(t) {
-    if (t.video) return null;
+    if (t.video) return { why: 'Parallax tags still images only. This is a video.' };
     const u = new URL(t.src);
-    if (!/^image\.civitai\.(com|red)$/.test(u.hostname) || u.username || u.password || u.port) return null;
-    const parts = u.pathname.split('/');
-    const supportedTransforms = parts[3]
-      ?.split(',')
-      .every((part) =>
-        /^(?:(?:width|height|quality)=\d+|(?:original|optimized|anim)=(?:true|false))$/i.test(part),
-      );
-    if (
-      !supportedTransforms ||
-      parts.length !== 5 ||
-      !/^[a-zA-Z0-9_-]+$/.test(parts[1]) ||
-      !/^[a-zA-Z0-9_-]+$/.test(parts[2]) ||
-      !parts[4] ||
-      /\.(?:mp4|mov|webm|m4v)$/i.test(parts[4])
-    )
-      return null;
-    parts[3] = 'original=true';
-    u.pathname = parts.join('/');
+    const parts = mediaParts(u);
+    if (!parts) return { why: 'Parallax can’t tag this one. Its address isn’t a normal Civitai image.' };
+    const { account, file, options, name } = parts;
+    if (/(?:^|,)(?:transcode=true|skip=)/i.test(options) || /\.(?:mp4|mov|webm|m4v)$/i.test(name))
+      return { why: 'Parallax tags still images only. This is a frame from a video.' };
+    u.pathname = ['', account, file, 'original=true', name].join('/');
     u.hash = '';
-    return { url: u.href, key: ['parallax', cacheKey(t.id), parts[1], parts[2]].join('/') };
+    return { url: u.href, key: ['parallax', cacheKey(t.id), account, file].join('/') };
   }
   function pxCheck(job) {
     if (job.cancel.signal.aborted || (!job.probe && job.baseUrl !== pxBaseUrl)) throw Error('Cancelled');
@@ -2523,8 +2521,8 @@
       return;
     }
     const source = pxSource(t);
-    if (!source) {
-      pxButton.title = 'Parallax requires an unblurred Civitai still image';
+    if (source.why) {
+      pxButton.title = source.why;
       return;
     }
     const job = (pxActive = pxJobs.get(source.key) || {
@@ -2545,7 +2543,8 @@
       openSettings('server');
       return;
     }
-    if (!pxSource(t)) return flash('Parallax needs a supported Civitai still image.');
+    const { why } = pxSource(t);
+    if (why) return flash(why);
     if (!current) open(t);
     if (!pxActive || current !== t) return;
     // While offline, P only tries the lookup again. It does not agree to an upload.
@@ -2669,10 +2668,9 @@
   // it is served at once, while a new intermediate width can take seconds to encode.
   function fullVideo(src) {
     const url = new URL(src);
-    const parts = url.pathname.split('/');
-    if (!/^image\.civitai\.(com|red)$/.test(url.hostname) || parts.length !== 5) return src;
-    parts[3] = 'transcode=true,original=true';
-    url.pathname = parts.join('/');
+    const parts = mediaParts(url);
+    if (!parts) return src;
+    url.pathname = ['', parts.account, parts.file, 'transcode=true,original=true', parts.name].join('/');
     return url.href;
   }
   // Muted until the user says otherwise, then keep their choice for later videos.
