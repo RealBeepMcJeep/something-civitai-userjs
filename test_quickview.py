@@ -145,8 +145,9 @@ def run(browser, domain, style):
     for i,name in enumerate(['Like','Heart','Laugh','Cry'],1):
         key(str(i))
         button=ui.locator(f'button[data-k="{i}"]')
+        # The viewer lights up at once and Civitai's button is clicked a frame later.
         expect(button).to_have_attribute('aria-pressed','true',timeout=1800)
-        assert p.evaluate('events.at(-1)')==['c2',name+' reaction']
+        p.wait_for_function("name=>events.at(-1)?.join()==='c2,'+name+' reaction'",arg=name,timeout=1800)
         p.wait_for_timeout(100)
         key(str(i))
         expect(button).to_have_attribute('aria-pressed','false',timeout=1800)

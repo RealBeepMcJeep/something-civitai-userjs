@@ -1,4 +1,4 @@
-"""Offline regressions: shared marks, long skip searches, quick reactions and video clicks."""
+"""Offline regressions: shared marks, long skip searches, reactions, video, layout and preloading."""
 from playwright.sync_api import expect, sync_playwright
 from test_quickview import SCRIPT, STUBS, tile
 
@@ -25,14 +25,14 @@ addEventListener('scroll',draw);draw();
 </script>"""
 
 
-def load(browser, domain, markup, seed="", script=SCRIPT):
+def load(browser, domain, markup, seed="", script=SCRIPT, path="/images"):
     p = browser.new_page(viewport={"width": 1100, "height": 730})
     p.errors = []
     p.on("pageerror", lambda e: p.errors.append(str(e)))
     p.route("**/*", lambda r: r.fulfill(content_type="text/html", body=markup)
             if r.request.resource_type == "document" else r.fulfill(content_type="image/svg+xml", body=SVG))
     p.add_init_script(STUBS + seed)
-    p.goto(f"https://civitai.{domain}/images")
+    p.goto(f"https://civitai.{domain}{path}")
     p.evaluate(script)
     p.wait_for_function("!!document.querySelector('[data-cq-tile]')")
     return p
@@ -138,6 +138,74 @@ def playback(browser, domain):
     finish(p)
 
 
+def bar(browser, domain):
+    """Browsing, marking and rating must never move a button in either bar."""
+    p = load(browser, domain, VIRTUAL.replace("TOTAL", "400"))
+    ui = p.locator("#civitai-quickview")
+    places = """()=>[...document.querySelector('#civitai-quickview').shadowRoot.querySelectorAll('section button')]
+        .filter(b=>b.offsetWidth).map(b=>{const r=b.getBoundingClientRect();return [b.dataset.k||b.dataset.skip,r.x,r.y,r.width,r.height]})"""
+    p.locator("a").first.click()
+    for width in (1920, 1440, 1100, 900, 700):
+        p.set_viewport_size({"width": width, "height": 800})
+        before = p.evaluate(places)
+        assert len({row[2] for row in before if row[2] < 400}) <= 2, before
+        for key in "jjjjjjjjjjjfhj5j":
+            p.keyboard.press(key)
+            assert p.evaluate(places) == before, (width, key)
+        if width > 820:
+            for name in ("opened", "gallery", "reacted"):
+                for _ in range(2):
+                    ui.locator(f"[data-skip={name}]").click()
+                    assert p.evaluate(places) == before, (width, name)
+        image, header = ui.locator("#stage").bounding_box(), ui.locator("header").bounding_box()
+        assert header["height"] <= (44 if width > 1020 else 62) and image["y"] == header["height"]
+    finish(p)
+
+
+def sizes(browser, domain):
+    """Preload four images in a fast size, and load the stored file only for zoom."""
+    markup = VIRTUAL.replace("TOTAL", "400").replace("id/${i+1}/width=450/", "acct/uuid${i+1}/anim=false,width=450,optimized=true/")
+    p = load(browser, domain, markup)
+    asked = []
+    p.on("request", lambda r: asked.append(r.url) if "image.civitai.com" in r.url else None)
+    ui = p.locator("#civitai-quickview")
+    quick = "https://image.civitai.com/acct/uuid{0}/anim=false,width=1200,optimized=true/i.jpg"
+    p.locator("a").first.click()
+    expect(ui.locator("#stage img")).to_have_attribute("src", quick.format(1))
+    p.wait_for_timeout(150)
+    assert {quick.format(i) for i in range(1, 6)} <= set(asked), asked
+    assert not [u for u in asked if "original" in u or "width=1920" in u]
+    p.keyboard.press("j")
+    # No thumbnail in between once the image is ready.
+    assert ui.locator("#stage img").get_attribute("src") == quick.format(2)
+    ui.locator("#stage img").click()
+    full = "https://image.civitai.com/acct/uuid2/original=true/i.jpg"
+    expect(ui.locator("#stage img")).to_have_attribute("src", full)
+    assert [u for u in asked if "original" in u] == [full]
+    p.keyboard.press("j")
+    expect(ui.locator("#stage img")).to_have_attribute("src", quick.format(3))
+    expect(ui.locator("#stage.expanded")).to_have_count(0)
+    finish(p)
+
+
+def front(browser, domain):
+    """The front page is one gallery, across blocks that hold no images."""
+    block = lambda ids: '<section class="x_queries" style="display:flex;gap:30px">' + "".join(tile(i, "feed") for i in ids) + "</section>"
+    markup = STYLE.split("<main")[0].replace("main{display:flex;gap:30px}", "main{display:block}") + (
+        "<main>" + block((1, 2)) + '<section style="height:1500px">Models</section>' + block((3, 4)) + "</main>")
+    p = load(browser, domain, markup, path="/")
+    ui = p.locator("#civitai-quickview")
+    p.locator("#c1 img").click()
+    for i in (1, 2, 3, 4):
+        expect(ui.locator("#id")).to_have_text(f"#{i}")
+        expect(ui.locator("#position")).to_have_text(f"Image {i}")
+        p.keyboard.press("j")
+    expect(ui.locator("output")).to_contain_text("No next image", timeout=8000)
+    p.keyboard.press("Escape")
+    expect(ui.locator("section")).to_be_hidden()
+    finish(p)
+
+
 def feed(browser, domain, total, opened, script=SCRIPT):
     seed = f"marks.skip={{opened:true}};for(let i=2;i<={opened};i++)(marks['views.'+i%256]??={{}})[i]=[0,1.7e12];"
     p = load(browser, domain, VIRTUAL.replace("TOTAL", str(total)), seed, script)
@@ -236,6 +304,9 @@ def run(browser, domain):
     playback(browser, domain)
     search(browser, domain)
     capped(browser, domain)
+    bar(browser, domain)
+    sizes(browser, domain)
+    front(browser, domain)
     print("PASS regressions", domain, flush=True)
 
 

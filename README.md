@@ -8,7 +8,7 @@ Review images in a Civitai feed without opening a detail page for every image. T
 
 1. Install [Violentmonkey for Firefox](https://addons.mozilla.org/firefox/addon/violentmonkey/).
 2. Open the install link above and confirm installation in Violentmonkey. Leave updates enabled.
-3. Reload any Civitai tabs. Pick a model gallery or set your filters on `/images`. Hover an image or video and press **Space**, or click it. Use **J** and **K** to move through the gallery.
+3. Reload any Civitai tabs. Use the front page, pick a model gallery or set your filters on `/images`. Hover an image or video and press **Space**, or click it. Use **J** and **K** to move through the gallery.
 
 The key bindings are the same on macOS and Windows. Sign in to Civitai on the domain you are using for generation data, Civitai reactions or collections. Local dislikes work signed out. No API key is required. Disable other scripts that replace the lightbox or intercept the same keys while using Quickview.
 
@@ -44,7 +44,7 @@ On model pages the native version buttons wrap onto new lines. Each pill shows t
 
 The viewer reserves equal space for Parallax and Info, so either can open or close without shifting, resizing or covering the image. This leaves less room for wide images even when both panels are closed. Previous, Next, **Copy prompt** and reaction feedback are in the footer. On narrow windows, skip switches are available from Settings.
 
-Click a still image inside the viewer to switch between fit and zoom. Modified clicks remain available for the browser. The script ignores modified hotkeys, typing fields and held reaction keys. Use the Violentmonkey popup to list local favorites, review dislikes or restore hidden images.
+Click a still image inside the viewer to switch between fit and zoom. Zooming loads the original file. Modified clicks remain available for the browser. The script ignores modified hotkeys, typing fields and held reaction keys. Use the Violentmonkey popup to list local favorites, review dislikes or restore hidden images.
 
 ## Parallax image tags (optional)
 
@@ -87,9 +87,9 @@ Each snapshot includes the displayed prompts, parameters, resources, creator det
 
 ## Settings and navigation
 
-Use the sliders icon near **Create** in the site header, **Settings** or the comma key in the viewer, or **Violentmonkey → Quickview · Settings**. The **Browsing** switches save immediately. The viewer buttons and Violentmonkey commands show **On** or **Off**.
+Use the sliders icon near **Create** in the site header, **Settings** or the comma key in the viewer, or **Violentmonkey → Quickview · Settings**. The **Browsing** switches save immediately. In the viewer, the **Skip** buttons **Opened**, **Seen** and **Reacted** are the same three switches and light up when on. Violentmonkey commands show **On** or **Off**.
 
-**Image 17** beside the Civitai ID means the 17th image in this gallery, counting from 1 in the grid’s visual order. It includes images skipped by Quickview. If you open Image 12 and skip four cards, the next stop reads Image 17. Back and Forward restore the numbers along with the images. The model showcase and the community gallery count separately.
+**Image 17** beside the Civitai ID means the 17th image in this gallery, counting from 1 in the grid’s visual order. It includes images skipped by Quickview. If you open Image 12 and skip four cards, the next stop reads Image 17. Back and Forward restore the numbers along with the images. The model showcase and the community gallery count separately. The front page counts as one gallery, and Next scrolls past blocks that hold no images.
 
 Quickview remembers card positions for the current page as you scroll. It counts each distinct image card once, including locally hidden cards, and ignores non-image slots such as ads. If Civitai loads a section without the earlier rows, **Image ≥17** means Quickview can account for at least 17 positions. No extra network requests or persistent history entries are needed to count cards.
 
@@ -101,7 +101,7 @@ Quickview remembers card positions for the current page as you scroll. It counts
 | Skip seen thumbnails | Were at least half visible in the grid for 750 ms, even if never opened |
 | Skip images I reacted to | Show your Like, Heart, Laugh or Cry on the card, or have your local 👎 |
 
-Next keeps searching while the feed supplies new cards. During a long skip the position badge turns amber and counts up (**⏩ Image 640**), the footer says whether it is fast-forwarding or waiting for Civitai, and the total skipped appears on arrival. If it stops without a match, it returns to the current image, and the next press continues from where the search ended. **Esc** stops a search and keeps the viewer open.
+Next keeps searching while the feed supplies new cards. During a long skip the position turns amber and counts up (**⏩ Image 640**), the footer says whether it is fast-forwarding or waiting for Civitai, and the total skipped appears on arrival. If it stops without a match, it returns to the current image, and the next press continues from where the search ended. **Esc** stops a search and keeps the viewer open.
 
 Any enabled rule can skip an image. All start off. To review images you have never opened, leave **Skip seen thumbnails** off. Otherwise even the grid you just viewed can count. The switches leave the grid intact and you can still click individual tiles. Native reactions depend on what the signed-in site shows on each card.
 
@@ -136,13 +136,13 @@ The script stores the image ID in Violentmonkey. It sends no dislike request to 
 ## How it works
 
 - Quickview reads the image links mounted by Civitai. It follows the current filters and orders the masonry grid by screen position, top to bottom and left to right. The model showcase and the community gallery have separate navigation. Model carousels can expose just a few slides at a time.
-- The viewer displays the existing preview while loading a larger rendition. It warms up to two images ahead and one behind, with a six-entry in-memory cache. Preloading respects the browser’s data saver signal. Blurred and unavailable media stay with Civitai.
+- The viewer displays the existing preview while loading a larger rendition, 1200 pixels wide or 1600 when the window needs it. Civitai prepares these sizes on demand, and larger ones take noticeably longer to start. It loads up to four images ahead and one behind, with a ten-entry in-memory cache. Originals can exceed 30 MB, so they load only when you zoom. Preloading respects the browser’s data saver signal. Blurred and unavailable media stay with Civitai.
 - Videos play the original file, the same one Civitai’s image page uses, with the card’s poster shown while it loads and the card’s small preview as a fallback. The next video is buffered ahead, one at a time. Videos start muted. Unmute or change the volume once and later videos keep that setting. Zoom and Parallax tags work on still images only.
 - Each native reaction key (1–4) targets the hovered card or the exact card in the viewer. Quickview looks up the named native reaction and expands the row when necessary. It never chooses by position or sends its own reaction request. You can move to the next image straight away and the reaction still goes to the one you pressed it on. If that card is unloaded or reused during expansion, Quickview cancels the action and says so.
 - Button colors and messages reflect Civitai’s displayed state. Civitai can roll back a change if the server rejects it. Wait for a pending reaction to finish before toggling it again.
 - C closes the viewer at the selected card and opens the native menu. If the menu text changes, select the collection action manually. No destination is chosen automatically.
 - Local favorites, dislikes and hidden IDs are saved in this script’s Violentmonkey storage. They are shared by both domains in the same browser profile. They are independent of your Civitai account. No analytics, external runtime libraries or background uploads.
-- On long feeds, Quickview scrolls the original page behind the viewer to bring more cards into view. If the site stops loading, close the viewer and scroll normally. On heavily changing feeds, returning to the same scroll offset may show different items.
+- On long feeds, Quickview scrolls the original page behind the viewer to bring more cards into view. It shows the next image first and scrolls a moment later. If the site stops loading, close the viewer and scroll normally. On heavily changing feeds, returning to the same scroll offset may show different items.
 
 ## Updates and development
 

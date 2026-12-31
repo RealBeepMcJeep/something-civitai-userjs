@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.10.0
+// @version      1.11.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -39,9 +39,11 @@
     'input,select,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox],[role=combobox],[role=slider],[role=spinbutton]';
   const modal = '[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open],[role=menu]';
   const supported = () =>
-    /^\/(?:images\/?$|models\/\d+(?:\/|$)|search\/images(?:\/|$)|user\/[^/]+\/images(?:\/|$)|collections(?:\/|$))/.test(
+    /^\/(?:$|home\/?$|images\/?$|models\/\d+(?:\/|$)|search\/images(?:\/|$)|user\/[^/]+\/images(?:\/|$)|collections(?:\/|$))/.test(
       location.pathname,
     );
+  // The front page is a stack of short blocks. Treat it as one gallery.
+  const frontPage = () => /^\/(?:home\/?)?$/.test(location.pathname);
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const hidden = new Set(GM_getValue('hidden', []));
   const stars = new Set(GM_getValue('stars', []));
@@ -55,7 +57,7 @@
   const ui = host.attachShadow({ mode: 'open' });
   document.body.append(host);
   ui.innerHTML =
-    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><strong>QUICKVIEW</strong><span id="position" aria-live="polite" aria-atomic="true"></span><span id="id"></span><button data-k="f" title="Local favorite (F)">☆ Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><aside hidden tabindex="0"></aside></main><footer><div id="actions"><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><div id="react"></div><button class="next" data-k="j" aria-label="Next (J or right)">›</button><button data-k="prompt" title="Copy the full positive prompt">Copy prompt</button></div><small>← → / J K &nbsp; Browse　·　Enter &nbsp; Details　·　I &nbsp; Toggle　·　F &nbsp; Favorite　·　H &nbsp; Hide　·　Esc &nbsp; Back</small></footer></section><output hidden role="status" aria-live="polite"></output>';
+    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><span id="position" aria-live="polite" aria-atomic="true"></span><span id="id"></span><div id="skips" role="group" aria-label="Skip while browsing"><span>Skip</span></div><button data-k="f" title="Local favorite (F)"><i>☆</i>Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><aside hidden tabindex="0"></aside></main><footer><div id="actions"><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><div id="react"></div><button class="next" data-k="j" aria-label="Next (J or right)">›</button><button data-k="prompt" title="Copy the full positive prompt">Copy prompt</button></div><small id="hints"><span>←→ / J K Browse</span> <span>Enter Details</span> <span>F Favorite</span> <span>H Hide</span> <span>Click Zoom</span> <span>Esc Back</span></small></footer></section><output hidden role="status" aria-live="polite"></output>';
   const $ = (s) => ui.querySelector(s);
   $('style').textContent = [
     ':host{color-scheme:dark}*{box-sizing:border-box} [hidden]{display:none!important}',
@@ -63,24 +65,21 @@
     'section{position:absolute;inset:0;pointer-events:auto;background:#080a0e;display:grid;outline:none;overscroll-behavior:contain}',
     'header,footer,#react{display:flex;align-items:center;justify-content:center;gap:7px;flex-wrap:wrap}',
     'header,footer{padding:12px 16px;background:#12151c;border-bottom:1px solid #ffffff14}footer{flex-direction:column;border-top:1px solid #ffffff14}',
-    '#position{font-weight:650;color:#99efdd;background:#153832;border:1px solid #27534a;padding:3px 8px;border-radius:6px;font-variant-numeric:tabular-nums;white-space:nowrap}',
-    'strong{letter-spacing:.13em;color:#89dbca;font-size:12px}#id{margin-right:auto;color:#afb6c3;font-variant-numeric:tabular-nums}',
+    '#position,#id{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}#position{color:#c9d0db}',
+    'strong{letter-spacing:.13em;color:#89dbca;font-size:12px}#id{margin-right:auto;color:#7f8795}',
     'button{border:1px solid #ffffff1c;background:#202530;color:inherit;border-radius:8px;cursor:pointer;padding:7px 12px;font:inherit}',
     'button:hover,button:focus-visible{background:#343d4d}button[aria-pressed=true]{color:#a2f5e0;border-color:#68c6b4;background:#133e3a}',
     '#react button{font-size:19px;padding:5px 15px} small,kbd{color:#aeb6c6;font:12px system-ui}kbd{margin-right:9px}',
     '#react button[data-k="5"]{margin-left:4px}#react button[data-k="5"][aria-pressed=true]{color:#ffe6e0;background:#652f32;border-color:#ff968a}',
     'h3{color:#89dbca;font-size:13px;letter-spacing:.04em;margin:18px 0 5px}h3:first-child{margin-top:0}',
-    '#when{font-size:11px}#react [data-k="0"]{font-size:13px;min-height:39px}button[data-skip]{font-size:12px}button[data-skip][aria-pressed=true]::before{content:"✓ "}',
+    '#when{font-size:11px}',
     '#history{pointer-events:auto;background:#151922;color:#edf0f6;font:14px system-ui;border-radius:14px;border:1px solid #434b5c;width:min(740px,94vw);padding:0}#history::backdrop{background:#0009}#history .tablewrap{max-height:60vh;overflow:auto}#history table{width:100%;border-collapse:collapse}#history th{position:sticky;top:0;background:#242a36}#history td,#history th{padding:9px 12px;text-align:left;border-bottom:1px solid #ffffff13}#history a{color:#99e3d1}#history input{background:#252d3c;color:white;font:inherit;padding:8px;border:1px solid #51596a;border-radius:6px;max-width:165px}#history footer{flex-direction:row}#history button:disabled{opacity:.4}',
-    'header{position:relative;padding-right:62px}header [data-k=escape]{position:absolute;right:12px;top:50%;transform:translateY(-50%)}',
-    '@media(max-width:1599px){header{gap:5px;padding-left:12px;padding-right:54px}header button{padding-inline:8px}}',
-    '@media(max-width:1399px){header strong{display:none}header button{font-size:13px;padding-inline:6px}}',
-    '@media(max-width:720px){header,footer{padding:6px}header{padding-right:48px}button{padding:5px 8px}strong,small{display:none}#react button{padding:5px 9px}}',
+    '@media(max-width:720px){header,footer{padding:6px}button{padding:5px 8px}strong,small{display:none}}',
   ].join('\n');
   $('style').textContent += `
     /* Side panels occupy permanent, equal gutters. Neither opening a panel nor
        changing a status label can move or resize the media. */
-    section{--bar:82px;--rail:min(430px,max(25vw,min(292px,28.5vw)));grid-template-rows:var(--bar) minmax(0,1fr) var(--bar);grid-template-columns:minmax(0,1fr)}
+    section{--bar:44px;--rail:min(430px,max(25vw,min(292px,28.5vw)));grid-template-rows:var(--bar) minmax(0,1fr) var(--bar);grid-template-columns:minmax(0,1fr)}
     main{min-height:0;display:grid;grid-template: minmax(0,1fr) / var(--rail) minmax(0,1fr) var(--rail)}
     main>*{grid-row:1;min-width:0;min-height:0}
     #stage{grid-column:2;display:grid;place-items:center;grid-template:100% / 100%;overflow:hidden}
@@ -89,38 +88,61 @@
     #stage.expanded{display:block;overflow:auto;overscroll-behavior:contain}
     #stage.expanded img{width:auto;height:auto;min-width:100%;cursor:zoom-out}
     aside{grid-column:3;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;user-select:text}
-    section>header{align-content:center;padding-block:4px;overflow:auto;scrollbar-width:thin}
-    section>header button{white-space:nowrap}
-    section>footer{position:relative;gap:3px;padding:5px 8px;flex-wrap:nowrap}
-    #position.seeking{color:#ffe2a3;background:#4a3510;border-color:#a87b27}
-    output.seeking,section>footer output.seeking{color:#ffe2a3;font-variant-numeric:tabular-nums;font-weight:600}
-    #actions{display:flex;align-items:center;justify-content:center;gap:8px;max-width:100%;margin-bottom:2px}
-    #react{flex-wrap:nowrap}
-    #actions .prev,#actions .next{font-size:23px;line-height:1;width:38px;height:38px;padding:0;color:#d3dfe9}
-    #actions [data-k=prompt]{font-size:13px;font-weight:600;white-space:nowrap;color:#9aead9;border-color:#34544f;background:#18322f;height:38px;min-width:115px}
+    /* Fixed-width controls in one row. Changing labels must never move a button. */
+    section>header{flex-wrap:nowrap;justify-content:flex-start;gap:2px;padding:0 6px 0 12px;overflow:auto hidden;scrollbar-width:none}
+    section>header>*{flex:none}
+    section>header button{white-space:nowrap;overflow:hidden;font-size:12.5px;line-height:20px;padding:3px 8px;border-color:transparent;background:none;border-radius:6px;color:#c9d0db}
+    section>header button:hover,section>header button:focus-visible{background:#2a313d;color:#fff}
+    section>header button[aria-pressed=true]{color:#a2f5e0;background:#133e3a}
+    section>header i{display:inline-block;width:17px;font-style:normal;text-align:left}
+    section>header [data-k=h]{width:60px;padding-inline:0}
+    section>header [data-k=p]{width:104px;padding-inline:0;text-overflow:ellipsis}
+    section>header [data-k=escape]{width:32px;padding-inline:0;font-size:14px}
+    #position{margin-right:8px}
+    #position.seeking{color:#ffcf70}
+    #skips{display:flex;align-items:center;gap:2px;margin-right:6px;padding-right:8px;border-right:1px solid #ffffff1f;font-size:12px;color:#7f8795}
+    #skips span{margin-right:3px}
+    #skips button{border-color:#ffffff24;padding-block:1px;color:#a5adba}
+    #skips button[aria-pressed=true]{border-color:#3f8b7d}
+    section>footer{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;padding:0 12px}
+    section>footer>*{grid-row:1}
+    section>footer small{font-size:11px;line-height:15px;color:#7f8795}
+    #hints{grid-column:3;text-align:right;overflow:hidden;max-height:30px}
+    #hints span{white-space:nowrap;margin-left:8px}
+    #when{grid-column:1;font-variant-numeric:tabular-nums}
+    #when span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #actions{grid-column:2;display:flex;align-items:center;justify-content:center;gap:6px;max-width:100%}
+    #react{flex-wrap:nowrap;gap:4px}
+    #actions button{height:34px;padding:0 10px;font-size:13px;line-height:1;white-space:nowrap;display:flex;align-items:center;justify-content:center}
+    #react button:not([data-k="0"]){font-size:18px}
+    #react kbd{font-size:11px;margin-right:6px;color:#7f8795}
+    #actions .prev,#actions .next{font-size:22px;width:38px;padding:0 0 3px;color:#d3dfe9}
+    #actions [data-k=prompt]{width:104px;padding:0;color:#9aead9;border-color:#34544f;background:#18322f}
     #actions [data-k=prompt]:hover{background:#244943}
     #actions [data-k=prompt]:disabled{opacity:.68}
     output{pointer-events:none;position:absolute;bottom:10px;left:50%;transform:translateX(-50%);max-width:95%;background:#202733;border:1px solid #728394;border-radius:8px;padding:6px 12px;text-align:center}
-    section>footer output{inset:auto 4px 2px;transform:none;max-width:none;height:31px;display:grid;place-content:center;overflow:auto;color:#a8f1df;background:#12151c;border:0;padding:0;font-size:12px;line-height:15px}
-    @media(max-width:1399px){
-      section>header [data-skip]{order:2;padding-block:4px}
-      section>header::after{content:"";order:1;flex-basis:100%;height:0;margin-top:-5px}
-      section>header{row-gap:5px}
+    section>footer output{position:static;transform:none;grid-column:3;align-self:stretch;max-width:none;display:flex;align-items:center;justify-content:flex-end;text-align:right;overflow:hidden;color:#a8f1df;background:#12151c;border:0;border-radius:0;padding:0;font-size:12.5px;line-height:15px}
+    output.seeking,section>footer output.seeking{color:#ffcf70;font-variant-numeric:tabular-nums}
+    @media(max-width:1180px){
+      #skips>span,#react kbd{display:none}
+      section>header button{padding-inline:6px}
     }
-    @media(max-width:920px){
-      section>header{justify-content:flex-start}
-      section>header [data-skip],section>header::after{display:none}
-      section>header #id{margin-right:0}
-      section>footer small{font-size:10px}
+    /* Too narrow for three columns. Messages get their own line instead. */
+    @media(max-width:1020px){
+      section{--bar:62px}
+      #when,#hints{display:none}
+      section>footer{grid-template:36px 18px / minmax(0,1fr);gap:2px;place-content:center stretch}
+      #actions{grid-column:1;gap:4px;justify-content:safe center;overflow-x:auto;scrollbar-width:none}
+      section>footer output{grid-area:2/1;justify-content:center}
       aside .card{padding:9px}
     }
-    @media(max-width:800px){
-      section>footer small{display:none}
-      #react button{padding:5px 7px;font-size:16px}
-      #actions,#react{gap:4px}
-      #actions kbd{display:none}
-      section>footer{justify-content:flex-start;padding-top:7px}
-      #actions{overflow-x:auto;justify-content:flex-start}
+    @media(max-width:820px){
+      #skips{display:none}
+    }
+    @media(max-width:720px){
+      #react{gap:3px}
+      #actions button{padding-inline:7px}
+      #actions .prev,#actions .next{width:32px}
     }
   `;
   const viewer = $('section'),
@@ -402,6 +424,7 @@
     gallery: 'Skip seen thumbnails',
     reacted: 'Skip images I reacted to',
   };
+  const skipShort = { opened: 'Opened', gallery: 'Seen', reacted: 'Reacted' };
   const skipDescriptions = {
     opened:
       'Skip images previously opened in Quickview, including earlier visits. Seeing a thumbnail alone does not count.',
@@ -412,19 +435,22 @@
   };
   const historyLine = document.createElement('small');
   historyLine.id = 'when';
+  const [seenLine, openedLine] = [0, 1].map(() => document.createElement('span'));
+  historyLine.append(seenLine, openedLine);
   $('footer').append(historyLine);
   for (const [key, label] of Object.entries(skipLabels)) {
     const b = document.createElement('button');
     b.dataset.skip = key;
-    b.textContent = label;
+    b.textContent = skipShort[key];
+    b.setAttribute('aria-label', label);
     b.setAttribute('aria-pressed', String(skip[key]));
-    b.title = skipDescriptions[key];
+    b.title = label + '. ' + skipDescriptions[key];
     b.addEventListener('click', (e) => {
       if (!e.isTrusted) return;
       toggleSkip(key);
       viewer.focus({ preventScroll: true });
     });
-    $('header').insertBefore(b, $('[data-k=f]'));
+    $('#skips').append(b);
   }
   function toggleSkip(key) {
     stamp++;
@@ -438,13 +464,15 @@
       const [gallery, opened] = times(t.id);
       if ((skip.opened && opened) || (skip.gallery && gallery)) return true;
     }
-    return skip.reacted && (dislikes.has(t.id) || LABELS.some((name) => pressed(badge(t, name))));
+    return skip.reacted && (dislikes.has(t.id) || Object.values(badges(t)).some(pressed));
   }
   // Preserve the current image as an anchor even if it now matches a skip rule.
   function neighbor(list, idx, dir) {
     if (idx < 0) return;
     for (let i = idx + dir; i >= 0 && i < list.length; i += dir) {
-      if (!trailIds.has(list[i].id) && (dir < 0 || !excluded(list[i]))) return list[i];
+      if (trailIds.has(list[i].id) || (dir > 0 && excluded(list[i]))) continue;
+      const t = item(list[i].link);
+      if (t?.id === list[i].id) return t;
     }
   }
 
@@ -452,16 +480,21 @@
     const root = link.closest(CARD);
     if (root) return root;
     const tile = link.closest('[data-masonry-item]');
-    if (tile) return tile;
+    // A swipeable post mounts several images in one tile. Keep them apart.
+    if (tile) return (tile.querySelectorAll(LINK).length > 1 && link.closest('.transform-3d')) || tile;
     for (let p = link.parentElement, n = 0; p && n < 6; p = p.parentElement, n++) {
       if (p.querySelectorAll(LINK).length !== 1) break;
       if (p.querySelector('button[aria-label$="reaction"],button[aria-label="More options"]')) return p;
     }
     return null;
   }
+  const imageId = (link) => /^\/images\/(\d+)\/?$/.exec(link.pathname)?.[1];
+  // Civitai lets the browser skip layout inside distant cards. Measuring the outer
+  // tile keeps it that way, while measuring its contents would force that work.
+  const boxOf = (root) => (root.closest('[data-masonry-item]') || root).getBoundingClientRect();
   function item(link) {
     if (!link || !link.isConnected || link.origin !== location.origin) return null;
-    const id = /^\/images\/(\d+)\/?$/.exec(link.pathname)?.[1];
+    const id = imageId(link);
     const media = link.querySelector('video') || link.querySelector('img');
     const root = id && media && cardFor(link);
     if (!root || root.closest('[inert]') || !link.getClientRects().length) return null;
@@ -481,7 +514,8 @@
     }
     const group = galleryOf(root);
     const video = media.tagName === 'VIDEO';
-    return { id, link, root, group, src, video, poster: video ? media.poster : '', href: link.href };
+    const ratio = media.naturalWidth / media.naturalHeight || 0;
+    return { id, link, root, group, src, ratio, video, poster: video ? media.poster : '', href: link.href };
   }
   function here(node) {
     if (!node?.closest || node.closest(modal)) return null;
@@ -497,6 +531,7 @@
     cardFor(t.link) === t.root;
   const hovered = () => pointer && here(document.elementFromPoint(pointer.x, pointer.y));
   function galleryOf(root) {
+    if (frontPage()) return root.closest('main') || document.body;
     return (
       root.closest(FEED) ||
       root.closest('.transform-3d')?.parentElement ||
@@ -514,7 +549,7 @@
     const rows = [];
     for (const { root, id } of cards) {
       if (seen.has(id)) continue;
-      const box = root.getBoundingClientRect();
+      const box = boxOf(root);
       if (!box.width || !box.height) continue;
       seen.add(id);
       rows.push({ id, top: Math.round(box.top - bounds.top), left: box.left - bounds.left });
@@ -564,7 +599,7 @@
     if (onlyGroup) {
       // The viewer may advance before the debounced card observer runs.
       for (const a of onlyGroup.querySelectorAll(LINK)) {
-        const id = /^\/images\/(\d+)\/?$/.exec(a.pathname)?.[1];
+        const id = imageId(a);
         const root = id && a.origin === location.origin && a.querySelector('img,video') && cardFor(a);
         if (root) include(root, id);
       }
@@ -583,16 +618,20 @@
     return n ? (state.partial ? '≥' : '') + n.toLocaleString() : '—';
   }
 
+  // Mounted cards in visual order. Cheap on purpose: every step reads the whole
+  // list, so the costly checks in item() wait until a card is actually chosen.
   function listing(group) {
     const ids = new Set(),
       list = [];
-    for (const a of group.querySelectorAll(LINK)) {
-      const t = item(a);
-      if (!t || t.group !== group || ids.has(t.id) || hidden.has(t.id)) continue;
-      const box = t.root.getBoundingClientRect();
+    for (const link of group.querySelectorAll(LINK)) {
+      const id = imageId(link);
+      if (!id || ids.has(id) || hidden.has(id) || link.origin !== location.origin) continue;
+      const root = link.querySelector('img,video') && cardFor(link);
+      if (!root || galleryOf(root) !== group) continue;
+      const box = boxOf(root);
       if (!box.width || !box.height) continue;
-      ids.add(t.id);
-      list.push({ ...t, top: Math.round(box.top), left: box.left });
+      ids.add(id);
+      list.push({ id, link, root, group, top: Math.round(box.top), left: box.left });
     }
     return list.sort(visualOrder);
   }
@@ -717,34 +756,52 @@
   refreshMarks();
 
   // Always click the site's own named button. Counts and button positions vary.
-  function badge(t, name) {
-    const candidates = [...t.root.querySelectorAll('button[aria-label]')].filter((b) => {
-      const label = b.getAttribute('aria-label');
-      return (
-        new RegExp('^' + name + '(?:\\s+[^ ]+)? reaction$', 'i').test(label) &&
-        !b.classList.contains('invisible') &&
-        getComputedStyle(b).visibility !== 'hidden'
-      );
-    });
-    return candidates.length === 1 ? candidates[0] : null;
+  function badges(t) {
+    const found = {};
+    for (const b of t.root.querySelectorAll('button[aria-label$="reaction" i]')) {
+      const label = /^(like|heart|laugh|cry)(?:\s+[^ ]+)? reaction$/i.exec(b.getAttribute('aria-label'))?.[1];
+      if (!label || b.classList.contains('invisible') || getComputedStyle(b).visibility === 'hidden') continue;
+      const name = label[0].toUpperCase() + label.slice(1).toLowerCase();
+      // Two matches are ambiguous, so use neither.
+      found[name] = name in found ? null : b;
+    }
+    return found;
   }
+  const badge = (t, name) => badges(t)[name] || null;
   function pressed(b) {
     if (!b) return false;
     if (b.hasAttribute('aria-pressed')) return b.getAttribute('aria-pressed') === 'true';
     return b.dataset.variant === 'light' || /hasReacted/i.test(b.className);
   }
+  // Show a pressed reaction at once, then what Civitai's own button says.
+  const expected = new Map();
+  function setText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
+  }
   function syncButtons() {
     if (!current) return;
+    const native = live(current) ? badges(current) : {};
     keys.forEach((b, i) => {
-      const active = live(current) && pressed(badge(current, LABELS[i]));
-      if (b.getAttribute('aria-pressed') !== String(active)) b.setAttribute('aria-pressed', String(active));
+      const active = String(expected.get(current.id + ':' + LABELS[i]) ?? pressed(native[LABELS[i]]));
+      if (b.getAttribute('aria-pressed') !== active) b.setAttribute('aria-pressed', active);
     });
+    const starred = stars.has(current.id);
     down.setAttribute('aria-pressed', String(dislikes.has(current.id)));
-    $('[data-k=f]').setAttribute('aria-pressed', String(stars.has(current.id)));
-    $('[data-k=f]').textContent = stars.has(current.id) ? '★ Saved' : '☆ Favorite';
-    $('[data-k=h]').textContent = hidden.has(current.id) ? 'Unhide' : 'Hide';
+    $('[data-k=f]').setAttribute('aria-pressed', String(starred));
+    setText($('[data-k=f] i'), starred ? '★' : '☆');
+    setText($('[data-k=h]'), hidden.has(current.id) ? 'Unhide' : 'Hide');
   }
-  const reactionWatch = new MutationObserver(syncButtons);
+  // Civitai animates its counts. Settle for one update per frame.
+  let syncFrame;
+  const reactionWatch = new MutationObserver(() => {
+    syncFrame ||= requestAnimationFrame(() => {
+      syncFrame = 0;
+      syncButtons();
+    });
+  });
+  // Let the screen catch up first. The site's click handler can hold up the page.
+  const painted = () =>
+    Promise.race([new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve))), sleep(50)]);
   const busy = new Set();
   async function react(t, index) {
     const name = LABELS[index],
@@ -756,7 +813,13 @@
     const valid = () => live(t) && supported();
     try {
       let b = badge(t, name);
-      if (!b) {
+      if (current?.id === t.id && !b?.disabled) {
+        expected.set(key, !pressed(b));
+        syncButtons();
+        await painted();
+        if (valid()) b = badge(t, name);
+      }
+      if (!b && valid()) {
         const plus = t.root.querySelector('button[aria-label="Add reaction" i]');
         if (plus && !plus.disabled) {
           plus.click();
@@ -783,6 +846,8 @@
       if (valid()) flash('No visible change. Check Civitai before retrying.' + label);
     } finally {
       busy.delete(key);
+      expected.delete(key);
+      syncButtons();
     }
   }
 
@@ -2170,8 +2235,22 @@
 
   // Bound memory use. Only upgrade the width of existing, unblurred CDN images.
   const cache = new Map();
-  const sharp = (src) =>
-    src.replace(/([/,])width=(\d+)(?=[,/])/i, (m, p, w) => (+w < 1920 ? p + 'width=1920' : m));
+  // Civitai's CDN prepares sizes on demand. 1200 is one its own cards use and starts
+  // in about a third of the time of larger ones, so ask for more only when it shows.
+  function fitWidth(ratio) {
+    const shown = Math.min(stage.clientWidth, stage.clientHeight * (ratio || 1)) * devicePixelRatio;
+    return shown > 1200 ? 1600 : 1200;
+  }
+  const sharp = ({ src, ratio }) =>
+    src.replace(/([/,])width=(\d+)(?=[,/])/i, (m, p, w) => {
+      const width = fitWidth(ratio);
+      return +w < width ? p + 'width=' + width : m;
+    });
+  // The stored file can be 30 MB, so load it only on request.
+  const fullImage = (src) =>
+    /^image\.civitai\.(com|red)$/.test(new URL(src).hostname)
+      ? src.replace(/\/[^/]*\bwidth=\d+[^/]*\//i, '/original=true/')
+      : src;
   function prime(src, priority = 'low') {
     let image = cache.get(src);
     if (image) cache.delete(src);
@@ -2185,7 +2264,7 @@
       image.src = src;
     }
     cache.set(src, image);
-    while (cache.size > 6) {
+    while (cache.size > 10) {
       const key = cache.keys().next().value,
         old = cache.get(key);
       cache.delete(key);
@@ -2265,8 +2344,8 @@
     cursor = -1;
   }
   function addStop(t, dir = 1) {
-    const { id, src, video, poster, href } = t;
-    const entry = { id, src, video, poster, href, position: positionOf(t), scroll: origin.el.scrollTop };
+    const { id, src, ratio, video, poster, href } = t;
+    const entry = { id, src, ratio, video, poster, href, position: positionOf(t), scroll: origin.el.scrollTop };
     if (dir < 0) trail.unshift(entry);
     else trail.push(entry);
     cursor = dir < 0 ? 0 : trail.length - 1;
@@ -2294,36 +2373,80 @@
     const entry = trail[index],
       group = current.group;
     cursor = index;
-    const card = listing(group).find((t) => t.id === entry.id);
-    if (card) center(card);
-    else origin.el.scrollTo({ top: entry.scroll, behavior: 'instant' });
-    render(card || { ...entry, group, link: null, root: null });
-    if (!card) queueMarks();
+    const found = listing(group).find((t) => t.id === entry.id);
+    const card = found && item(found.link);
+    render(card?.id === entry.id ? card : { ...entry, group, link: null, root: null });
+    if (card) return follow();
+    origin.el.scrollTo({ top: entry.scroll, behavior: 'instant' });
+    queueMarks();
   }
+  // Scrolling the page behind the viewer makes Civitai mount new cards. Paint the
+  // image first, then let the page catch up a few times a second at most.
+  let followTimer;
+  function follow() {
+    followTimer ||= setTimeout(() => {
+      followTimer = 0;
+      if (!live(current)) return;
+      center(current);
+      trail[cursor].scroll = origin.el.scrollTop;
+    }, 240);
+  }
+  // Keep the next few images ready, and one behind.
   function warmNeighbors(t) {
     if (current !== t || navigator.connection?.saveData) return;
     const list = listing(t.group);
-    const nextIndex = trailIndex(1);
-    const prevIndex = trailIndex(-1);
-    const ahead = nextIndex < 0 ? -1 : trailIndex(1, nextIndex);
-    const position = (id) => list.findIndex((a) => a.id === id);
-    const next = trail[nextIndex] || neighbor(list, position(t.id), 1);
-    const second = trail[ahead] || (next && neighbor(list, position(next.id), 1));
-    for (const card of [next, trail[prevIndex] || neighbor(list, position(t.id), -1), second]) {
-      if (card && !card.video) prime(sharp(card.src));
+    const place = (id) => list.findIndex((a) => a.id === id);
+    const ahead = [];
+    for (let at = cursor, last = t; ahead.length < 4 && last; ) {
+      if (at >= 0) at = trailIndex(1, at);
+      last = at >= 0 ? trail[at] : neighbor(list, place(last.id), 1);
+      if (last) ahead.push(last);
+    }
+    const back = trail[trailIndex(-1)] || neighbor(list, place(t.id), -1);
+    const [next, ...rest] = ahead;
+    for (const card of [next, back, ...rest]) {
+      if (card && !card.video) prime(sharp(card));
       else if (/^https:/i.test(card?.poster || '')) prime(card.poster);
     }
+    // Decode ahead too, so the next step only has to paint.
+    if (next && !next.video)
+      prime(sharp(next))
+        .decode()
+        .catch(() => {});
     // One video at a time. They are far larger than images.
     warmVideo(next?.video ? next : null);
   }
+  function mountImage(image, t) {
+    image.alt = 'Image ' + t.id;
+    image.className = 'zoom';
+    image.onclick = () => {
+      if (!stage.classList.toggle('expanded') || fullImage(t.src) === image.src) return;
+      const full = prime(fullImage(t.src), 'high');
+      showWhenReady(full, t, () => stage.classList.contains('expanded'));
+    };
+    return image;
+  }
+  function showWhenReady(image, t, wanted = () => true) {
+    image
+      .decode()
+      .then(() => {
+        const shown = stage.querySelector('img');
+        if (current === t && image.naturalWidth && shown && shown !== image && wanted())
+          shown.replaceWith(mountImage(image, t));
+      })
+      .catch(() => {
+        /* Keep the image already on screen. */
+      });
+  }
 
+  let lastRender = 0;
   function render(t) {
     current = t;
     resetPromptButton();
     $('output').hidden = true;
     const [lastGrid, lastOpen] = times(t.id);
-    historyLine.textContent =
-      'Last in gallery  ' + when(lastGrid) + '   ·   Previously opened  ' + when(lastOpen);
+    seenLine.textContent = 'Seen in gallery  ' + when(lastGrid);
+    openedLine.textContent = 'Last opened  ' + when(lastOpen);
     record(t.id, 1);
     clearTimeout(previewTimer);
     stage.className = '';
@@ -2340,32 +2463,28 @@
       media.volume = sound.volume;
       media.onvolumechange = () => saveSound(media);
     } else {
-      media = document.createElement('img');
-      media.alt = 'Image ' + t.id;
-      media.className = 'zoom';
-      media.addEventListener('click', () => stage.classList.toggle('expanded'));
-      media.onerror = () => {
-        if (current === t) flash('Preview unavailable. Use Open ↗ for the image page.');
-      };
-      media.src = t.src;
+      // Go straight to the sharp image when it is ready. Otherwise hold the
+      // thumbnail until it is.
+      const large = sharp(t) !== t.src && prime(sharp(t), 'high');
+      const ready = large && large.complete && large.naturalWidth;
+      media = mountImage(ready ? large : document.createElement('img'), t);
+      if (!ready) {
+        media.onerror = () => {
+          if (current === t) flash('Preview unavailable. Use Open ↗ for the image page.');
+        };
+        media.src = t.src;
+        if (large) showWhenReady(large, t, () => media.isConnected);
+      }
     }
     stage.append(media);
     if (t.video) playVideo(media);
-    if (!t.video && sharp(t.src) !== t.src) {
-      const large = prime(sharp(t.src), 'high');
-      large
-        .decode()
-        .then(() => {
-          if (current === t && large.naturalWidth) media.src = large.src;
-        })
-        .catch(() => {
-          /* Keep the loaded thumbnail. */
-        });
-    }
     bindCard(t);
     generation(t, false, true);
     showParallax(t);
-    previewTimer = setTimeout(() => warmNeighbors(t), 135);
+    // Preload at once at a normal pace. Hold off only while a key is held down.
+    const now = performance.now();
+    previewTimer = setTimeout(() => warmNeighbors(t), now - lastRender < 130 ? 90 : 0);
+    lastRender = now;
   }
   function open(t) {
     if (!live(t)) return;
@@ -2387,6 +2506,8 @@
     resetTrail();
     stopParallax();
     clearTimeout(previewTimer);
+    clearTimeout(followTimer);
+    followTimer = 0;
     infoVersion++;
     flushViews();
     reactionWatch.disconnect();
@@ -2408,7 +2529,7 @@
   // Follow the site's mounted cards, including masonry columns recycled during scrolling.
   function center(t) {
     if (!live(t)) return;
-    const box = t.root.getBoundingClientRect();
+    const box = boxOf(t.root);
     const el = origin?.el || scrollParent(t.root);
     const y = el === document.scrollingElement ? 0 : el.getBoundingClientRect().top;
     const offset = box.top + box.height / 2 - y;
@@ -2496,8 +2617,10 @@
         const next = neighbor(list, idx, dir);
         if (next) {
           if (current) {
-            center(next);
+            // Scroll now only if this step ran short of mounted cards.
+            if (idle || steps) center(next);
             addStop(next, dir);
+            follow();
           } else {
             open(next);
             center(next);
@@ -2508,7 +2631,8 @@
             flash('⏩ Skipped ' + skipped.toLocaleString() + (skipped === 1 ? ' image' : ' images'));
           return;
         }
-        if (filtersActive && idx >= 0 && list[idx + dir]) {
+        // Cards remain ahead, but every one is skipped, hidden behind a blur or already visited.
+        if (dir > 0 && idx >= 0 && list[idx + 1]) {
           const edge = list.at(-1);
           if (!visited.has(edge.id)) {
             steps++;
@@ -2526,14 +2650,19 @@
           const el = origin?.el || scrollParent(last.root);
           el.scrollBy({ top: Math.min(260, el.clientHeight * 0.3), behavior: 'instant' });
         }
+        // Front page blocks can hold models or articles for several screens.
+        if (dir > 0 && frontPage() && idle > 4 && idle % 3 === 1) {
+          scroller.scrollBy({ top: scroller.clientHeight * 0.8, behavior: 'instant' });
+          if (!steps) showSeeking(positionOf(last), true);
+        }
         if (idle === 6 && steps) showSeeking(positionOf(last), true);
         await sleep(60);
       }
       const stopped = token !== stamp;
       // Another command may already have moved, closed or replaced the viewer.
       if (stopped && !(viewing && current === from)) return;
-      if (filtersActive) {
-        if (anchored && last.id !== from.id)
+      if (filtersActive || steps || frontPage()) {
+        if (filtersActive && anchored && last.id !== from.id)
           resumeSearch = {
             id: from.id,
             group: from.group,
@@ -2622,12 +2751,12 @@
       if (current && hidden.has(t.id)) {
         if (forward >= 0) replay(forward);
         else if (next) {
-          center(next);
           addStop(next);
+          follow();
         } else if (back >= 0) replay(back);
         else if (previous) {
-          center(previous);
           addStop(previous, -1);
+          follow();
         } else close();
       }
       flash((hidden.has(t.id) ? 'Hidden locally' : 'Restored') + '  ·  #' + t.id);
@@ -3158,7 +3287,6 @@
     const state = skip[key] ? 'On' : 'Off';
     const button = $('[data-skip="' + key + '"]');
     button.setAttribute('aria-pressed', String(skip[key]));
-    button.textContent = label + ' · ' + state;
     GM_registerMenuCommand('Quickview · ' + state + ' · ' + label, () => toggleSkip(key), {
       id: 'cq-skip-' + key,
       autoClose: false,
@@ -3269,6 +3397,8 @@
     '#preferences{background:#15191f;border:1px solid #3b424e;border-radius:17px;width:min(575px,94vw);padding:0;max-height:90vh;overflow:auto;overscroll-behavior:contain;pointer-events:auto;color:#edf1f6;box-shadow:0 25px 90px #0009}#preferences::backdrop{background:#05070bc7}';
   function openSettings(tab = 'browse') {
     if (ui.querySelector('dialog[open]')) return;
+    // A dialog closed a moment ago may still be waiting for its close event.
+    ui.querySelector('#preferences')?.remove();
     stamp++;
     pauseGrid();
     refreshPreferences();
