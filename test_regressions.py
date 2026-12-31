@@ -319,6 +319,109 @@ def public_rating(browser, domain):
     finish(p)
 
 
+# Cards like the site's post cards: one image mounted at a time, and a dot for each.
+POSTS = """<!doctype html><style>body{margin:0}main{display:flex;gap:9px}main>div{width:200px}a{display:block}
+.blurred{filter:blur(9px)}</style><main class="x_queries"></main><script>
+const SETS=[[11],[21,22,23],[31],[41,-42,43,44],[51]],LATE={44:1},on={};window.sent=[];window.pageTurns=0;
+const main=document.querySelector('main');let late=false;
+function card(ids){
+  const el=document.createElement('div');el.dataset.masonryItem='true';let at=0;
+  const draw=()=>{
+    const raw=ids[at],id=Math.abs(raw),dots=ids.map((_,i)=>'<button aria-hidden="true" '+(i===at?'data-active="true"':'')+'></button>').join('');
+    const loading=LATE[id]&&!late;
+    if(loading)setTimeout(()=>{late=true;if(ids[at]===raw)draw()},300);
+    el.innerHTML=(loading?'<span class="mantine-Loader-root"></span>':
+      `<div class="${raw<0?'blurred':''}"><a href="/images/${id}"><img width="200" height="200" src="https://image.civitai.com/id/${id}/width=450/i.jpg"></a></div>
+      <p><button aria-label="Like reaction" data-variant="${on[id]?'light':'subtle'}">Like</button></p>`)+(ids.length>1?`<div>${dots}</div>`:'');
+    [...el.querySelectorAll('[aria-hidden]')].forEach((b,i)=>b.onclick=()=>queueMicrotask(()=>{at=i;pageTurns++;draw()}));
+    const like=el.querySelector('p button');
+    if(like)like.onclick=()=>{on[id]=!on[id];sent.push(id);setTimeout(draw,60)};
+  };
+  draw();return el;
+}
+const mount=()=>main.replaceChildren(...SETS.map(card));mount();
+const covers=()=>[...main.querySelectorAll('a')].map(a=>+a.pathname.split('/')[2]);
+</script>"""
+
+
+def post_images(browser, domain):
+    """Left and right go through every image of a multi-image post."""
+    seq = ["11", "21", "22", "23", "31", "41", "43", "44", "51"]  # 42 is blurred
+    key = lambda p, *keys: [p.keyboard.press(k) for k in keys]
+
+    def begin(cover="11", seed=""):
+        p = load(browser, domain, POSTS, seed, path="/models/7")
+        ui = p.locator("#civitai-quickview")
+
+        def at(id, n=None):
+            expect(ui.locator("#id")).to_have_text("#" + id)
+            if n:
+                expect(ui.locator("#position")).to_have_text(f"Image {n}")
+
+        p.locator(f'a[href="/images/{cover}"]').click()
+        at(cover)
+        return p, at
+
+    p, at = begin()
+    for n, id in enumerate(seq[1:], 2):
+        key(p, "j")
+        at(id, n)
+    # A rating reaches its own image, even when the viewer moves on at once.
+    for n in range(8, 0, -1):
+        key(p, "k")
+        at(seq[n - 1], n)
+        key(p, "1")
+    p.wait_for_function("sent.length===8")
+    sent = p.evaluate("sent.map(String)")
+    assert sorted(sent) == seq[:8], sent
+    for post in (["23", "22", "21"], ["44", "43", "41"]):  # one card at a time, in order
+        assert [i for i in sent if i in post] == post, sent
+    key(p, "j", "j")
+    at("22")
+    expect(p.locator('#civitai-quickview [data-k="1"]')).to_have_attribute("aria-pressed", "true")
+    # The site draws the grid again, with every post back at its first image.
+    p.evaluate("mount()")
+    p.wait_for_function("covers()[1]===22")
+    key(p, "1")
+    p.wait_for_function("sent.length===9&&sent[8]===22")
+    # Posts left behind show their first image again. The last one viewed stays.
+    p.keyboard.press("Escape")
+    assert p.evaluate("covers()") == [11, 22, 31, 41, 51]
+    finish(p)
+
+    # The page itself was turned to the middle of a post.
+    p = load(browser, domain, POSTS, path="/models/7")
+    p.evaluate("document.querySelectorAll('main>div')[1].querySelectorAll('[aria-hidden]')[1].click()")
+    p.locator('a[href="/images/22"]').click()
+    id = p.locator("#civitai-quickview #id")
+    expect(p.locator("#civitai-quickview #position")).to_have_text("Image 3")
+    for k, want in (("k", "21"), ("k", "11"), ("j", "21"), ("j", "22"), ("j", "23"), ("j", "31")):
+        key(p, k)
+        expect(id).to_have_text("#" + want)
+    finish(p)
+
+    # Filters judge each image, not the post by its first one.
+    p, at = begin(seed="marks.skip={opened:true,reacted:true};marks.dislikes=['23','43'];"
+                       "for(const i of [21,31,41])(marks['views.'+i%256]||={})[i]=[0,5];")
+    for id in ("22", "44", "51"):
+        key(p, "j")
+        at(id)
+    finish(p)
+
+    # H hides one image and moves on inside the post, then to the next card.
+    p, at = begin("21")
+    key(p, "j")
+    at("22")
+    key(p, "h")
+    at("23")
+    key(p, "h")
+    at("31")
+    assert p.evaluate("marks.hidden") == ["22", "23"]
+    key(p, "k")
+    at("21")
+    finish(p)
+
+
 def front(browser, domain):
     """The front page is one gallery, across blocks that hold no images."""
     block = lambda ids: '<section class="x_queries" style="display:flex;gap:30px">' + "".join(tile(i, "feed") for i in ids) + "</section>"
@@ -440,6 +543,7 @@ def run(browser, domain):
     size_setting(browser, domain)
     card_thumb(browser, domain)
     public_rating(browser, domain)
+    post_images(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 

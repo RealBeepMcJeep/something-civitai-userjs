@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.12.1
+// @version      1.13.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -458,12 +458,13 @@
     publishSkip(key);
     settingsRefresh?.();
   }
+  const reacted = (t) => Object.values(badges(t)).some(pressed);
   function excluded(t) {
     if (skip.opened || skip.gallery) {
       const [gallery, opened] = times(t.id);
       if ((skip.opened && opened) || (skip.gallery && gallery)) return true;
     }
-    return skip.reacted && (dislikes.has(t.id) || Object.values(badges(t)).some(pressed));
+    return skip.reacted && (dislikes.has(t.id) || (t.root ? reacted(t) : t.reacted));
   }
   // Preserve the current image as an anchor even if it now matches a skip rule.
   function neighbor(list, idx, dir) {
@@ -523,6 +524,134 @@
     const box = node.closest(CARD + ', [data-masonry-item],[data-cq-hidden],[data-cq-tile]');
     return box && item(box.querySelector(LINK));
   }
+  // A model page shows a post as one card whose carousel mounts one image at a time.
+  // Read all of its images once, by turning the carousel and putting it back before the
+  // browser paints. Then each image is an ordinary stop with its own card state.
+  const posts = new Map(); // image ID → the post it belongs to
+  const cardQueue = new WeakMap();
+  // Turning a card and reacting on it must never overlap.
+  function onCard(root, fn) {
+    const result = (cardQueue.get(root) || Promise.resolve()).then(fn);
+    cardQueue.set(
+      root,
+      result.catch(() => {}),
+    );
+    return result;
+  }
+  function dotsOf(root) {
+    const on = root?.querySelector('button[aria-hidden="true"][data-active]');
+    // The swipeable carousel mounts every image, so the normal card lookup covers it.
+    if (!on || root.querySelector('.transform-3d')) return [];
+    const dots = [...on.parentElement.children];
+    return dots.length > 1 && dots.every((b) => b.matches('button[aria-hidden="true"]')) ? dots : [];
+  }
+  async function turnTo(root, index) {
+    const dot = () => dotsOf(root)[index];
+    const there = () => dot()?.hasAttribute('data-active');
+    if (!there()) dot()?.click();
+    // Civitai normally finishes within this task, before anything is painted.
+    for (let i = 0; i < 24 && dot() && !there(); i++) await (i < 4 ? null : sleep(15));
+    return !!there();
+  }
+  // The post's card, even after scrolling has replaced it.
+  function postCard(post, group) {
+    const owns = (root) => {
+      const a = root?.isConnected && root.querySelector(LINK);
+      return a && post.ids.has(imageId(a));
+    };
+    if (owns(post.root)) return post.root;
+    for (const a of group?.querySelectorAll(LINK) || [])
+      if (post.ids.has(imageId(a))) return (post.root = cardFor(a) || post.root);
+  }
+  // Turn the card to this image and bind the item to what is mounted there now.
+  async function showOnCard(t) {
+    if (live(t)) return true;
+    const post = posts.get(t.id);
+    const root = post && postCard(post, t.group);
+    if (!root || !(await turnTo(root, post.images.findIndex((x) => x?.id === t.id)))) return false;
+    const now = item(root.querySelector(LINK));
+    if (now?.id !== t.id) return false;
+    Object.assign(t, { root: now.root, link: now.link });
+    return live(t);
+  }
+  async function readPost(t) {
+    let post = posts.get(t.id);
+    if (post && !post.loading) return post;
+    if (!(await showOnCard(t))) return post;
+    const { root, group } = t;
+    const start = dotsOf(root).findIndex((b) => b.hasAttribute('data-active'));
+    if (start < 0) return post;
+    post ||= { root, start, ids: new Set(), images: [] };
+    post.loading = false;
+    for (let i = 0; i < dotsOf(root).length; i++) {
+      if (post.images[i] !== undefined || !(await turnTo(root, i))) continue;
+      const a = root.querySelector(LINK);
+      // Long posts fetch their later images once the carousel gets near them.
+      if (!a && root.querySelector('.mantine-Loader-root')) {
+        post.loading = true;
+        break;
+      }
+      const image = a && item(a);
+      // Blurred images and songs stay with Civitai.
+      post.images[i] = image ? { ...image, group, link: null, root: null, reacted: reacted(image) } : null;
+      const id = a && imageId(a);
+      if (!id) continue;
+      post.ids.add(id);
+      posts.set(id, post);
+    }
+    await turnTo(root, start);
+    await showOnCard(t);
+    scanPositions(group);
+    return post;
+  }
+  const learn = (t) => onCard(posts.get(t.id)?.root || t.root, () => readPost(t));
+  // The post's other images on one side of this one, nearest first.
+  function restOfPost(post, dir, id) {
+    const images = dir > 0 ? post.images : [...post.images].reverse();
+    return images
+      .slice(id ? images.findIndex((x) => x?.id === id) + 1 : 0)
+      .filter((x) => x && !trailIds.has(x.id) && !hidden.has(x.id) && !(dir > 0 && excluded(x)));
+  }
+  // The next image in this post, waiting a moment if Civitai is still fetching some.
+  async function nextInPost(t, dir, token, id) {
+    let post = posts.get(t.id);
+    if (!post || post.loading) post = await learn(t);
+    for (let i = 0; post && token === stamp; i++) {
+      const [next] = restOfPost(post, dir, id);
+      if (next || !post.loading || dir < 0 || i === 40) return next;
+      if (i === 4) flash('Loading the rest of this post…');
+      await sleep(60);
+      if (token === stamp) await learn(t);
+    }
+  }
+  const sameCard = (a, id) => a.id === id || (posts.has(id) && posts.get(id) === posts.get(a.id));
+  const placeOf = (list, id) => list.findIndex((a) => sameCard(a, id));
+  // The next image from the cards after this one. Posts are checked image by image.
+  async function pick(list, idx, dir, token) {
+    if (idx < 0) return;
+    for (let i = idx + dir; i >= 0 && i < list.length; i += dir) {
+      const card = list[i];
+      if (!dotsOf(card.root).length) {
+        if (trailIds.has(card.id) || (dir > 0 && excluded(card))) continue;
+        const t = item(card.link);
+        if (t?.id === card.id) return t;
+        continue;
+      }
+      const been = () => trailIds.has(card.id) || posts.get(card.id)?.images.some((x) => trailIds.has(x?.id));
+      if (been()) continue;
+      const next = await nextInPost(card, dir, token);
+      if (token !== stamp) return;
+      if (!next) {
+        if (dir > 0 && searching?.token === token) showSeeking(positionOf(card));
+        // Skipping, so read the following posts together. Long ones each wait for the site.
+        for (const later of list.slice(i + 1, i + 9))
+          if (dir > 0 && !posts.has(later.id) && dotsOf(later.root).length) learn(later);
+        continue;
+      }
+      const t = { ...next };
+      if (await onCard(card.root, () => showOnCard(t))) return t;
+    }
+  }
   const live = (t) =>
     t?.link?.isConnected &&
     t.root.contains(t.link) &&
@@ -541,17 +670,17 @@
   // The DOM is column-major and only contains a sliding window of a masonry feed.
   // Keep ID + layout coordinates, never cards or media, for the lifetime of this gallery.
   const galleryPositions = new WeakMap();
-  const visualOrder = (a, b) => a.top - b.top || a.left - b.left;
+  const visualOrder = (a, b) => a.top - b.top || a.left - b.left || (a.slide || 0) - (b.slide || 0);
   function indexGallery(group, cards) {
     const bounds = group.getBoundingClientRect();
     const seen = new Set();
     const rows = [];
-    for (const { root, id } of cards) {
+    for (const { root, id, slide } of cards) {
       if (seen.has(id)) continue;
       const box = boxOf(root);
       if (!box.width || !box.height) continue;
       seen.add(id);
-      rows.push({ id, top: Math.round(box.top - bounds.top), left: box.left - bounds.left });
+      rows.push({ id, slide, top: Math.round(box.top - bounds.top), left: box.left - bounds.left });
     }
     if (!rows.length) return;
     rows.sort(visualOrder);
@@ -593,7 +722,9 @@
       const group = galleryOf(root);
       if (onlyGroup && group !== onlyGroup) return;
       if (!groups.has(group)) groups.set(group, []);
-      groups.get(group).push({ root, id });
+      const images = posts.get(id)?.images.filter(Boolean) || [];
+      if (images.length) images.forEach((x, slide) => groups.get(group).push({ root, id: x.id, slide }));
+      else groups.get(group).push({ root, id });
     }
     if (onlyGroup) {
       // The viewer may advance before the debounced card observer runs.
@@ -667,6 +798,8 @@
             bindCard(current);
           }
         }
+        // Scrolling back mounts a post at its first image again.
+        else if (current && !live(current) && posts.has(id) && sameCard(current, id)) settle(current);
         annotate(root, id);
         let entry = tiles.get(root);
         if (entry?.id !== id || entry.link !== a) {
@@ -2424,9 +2557,36 @@
     const found = listing(group).find((t) => t.id === entry.id);
     const card = found && item(found.link);
     render(card?.id === entry.id ? card : { ...entry, group, link: null, root: null });
-    if (card) return follow();
+    const post = posts.get(entry.id);
+    if (card || (post && postCard(post, group))) return follow();
     origin.el.scrollTo({ top: entry.scroll, behavior: 'instant' });
     queueMarks();
+  }
+  // Turn the card to the image on screen, then read the rest of its post.
+  let shownPost = null;
+  function settle(t) {
+    const post = posts.get(t.id);
+    const left = shownPost;
+    shownPost = post || null;
+    // Leave the grid as it was, but keep the last image on its card when the viewer closes.
+    if (left && left !== post)
+      onCard(left.root, async () => {
+        const root = shownPost !== left && postCard(left, t.group);
+        if (root) await turnTo(root, left.start);
+      });
+    const root = (post && postCard(post, t.group)) || t.root;
+    if (!root || (!post && !dotsOf(root).length)) return;
+    onCard(root, async () => {
+      if (current !== t) return;
+      if (await showOnCard(t)) bindCard(t);
+      if (posts.get(t.id) && !posts.get(t.id).loading) return;
+      await painted();
+      if (current !== t || !(shownPost = (await readPost(t)) || null) || current !== t) return;
+      bindCard(t);
+      trail[cursor].position = positionOf(t);
+      if (!searching) showPosition();
+      warmNeighbors(t);
+    });
   }
   // Scrolling the page behind the viewer makes Civitai mount new cards. Paint the
   // image first, then let the page catch up a few times a second at most.
@@ -2443,14 +2603,17 @@
   function warmNeighbors(t) {
     if (current !== t || navigator.connection?.saveData) return;
     const list = listing(t.group);
-    const place = (id) => list.findIndex((a) => a.id === id);
+    const after = (x, dir) => {
+      const post = posts.get(x.id);
+      return (post && restOfPost(post, dir, x.id)[0]) || neighbor(list, placeOf(list, x.id), dir);
+    };
     const ahead = [];
     for (let at = cursor, last = t; ahead.length < 4 && last; ) {
       if (at >= 0) at = trailIndex(1, at);
-      last = at >= 0 ? trail[at] : neighbor(list, place(last.id), 1);
+      last = at >= 0 ? trail[at] : after(last, 1);
       if (last) ahead.push(last);
     }
-    const back = trail[trailIndex(-1)] || neighbor(list, place(t.id), -1);
+    const back = trail[trailIndex(-1)] || after(t, -1);
     const [next, ...rest] = ahead;
     // The ready-made size first for all of them, then the final size for the nearest.
     const queue = [next, back, ...rest].filter(Boolean);
@@ -2461,15 +2624,32 @@
       } else if (/^https:/i.test(card.poster || '')) prime(card.poster);
     }
     for (const card of ahead.slice(0, imageSize === 'original' ? 1 : 3))
-      if (!card.video) for (const src of renditions(card).slice(-1)) prime(src);
-    // Decode ahead too, so the next step only has to paint.
-    if (next && !next.video)
-      for (const src of renditions(next))
-        prime(src)
-          .decode()
-          .catch(() => {});
+      if (!card.video)
+        whenSized(card, () => {
+          if (current !== t) return;
+          for (const src of renditions(card).slice(-1)) prime(src);
+          // Decode ahead too, so the next step only has to paint.
+          if (card === next)
+            for (const src of renditions(card))
+              prime(src)
+                .decode()
+                .catch(() => {});
+        });
     // One video at a time. They are far larger than images.
     warmVideo(next?.video ? next : null);
+  }
+  // An image that has not been drawn yet has no known shape, and Auto needs one.
+  function whenSized(t, fn) {
+    const [src] = renditions(t);
+    if (t.ratio || !src) return fn();
+    const image = prime(src);
+    image
+      .decode()
+      .then(() => {
+        t.ratio = image.naturalWidth / image.naturalHeight || 1;
+        fn();
+      })
+      .catch(() => {});
   }
   // Width of the image on screen, so a late small one cannot replace a larger one.
   let shownWidth = 0;
@@ -2524,6 +2704,8 @@
       media.onvolumechange = () => saveSound(media);
     } else {
       // Start with the best image already loaded and improve on it from there.
+      const known = !t.ratio && cache.get(renditions(t)[0]);
+      if (known?.naturalWidth) t.ratio = known.naturalWidth / known.naturalHeight;
       const list = renditions(t);
       const best = list.findLast((src) => cache.get(src)?.complete && cache.get(src).naturalWidth);
       shownWidth = widthOf(best || t.src);
@@ -2535,11 +2717,15 @@
         };
         media.src = t.src;
       }
-      for (const src of list) showWhenReady(src, t);
+      if (list.length) showWhenReady(list[0], t);
+      whenSized(t, () => {
+        if (current === t) for (const src of renditions(t)) showWhenReady(src, t);
+      });
     }
     stage.append(media);
     if (t.video) playVideo(media);
     bindCard(t);
+    settle(t);
     generation(t, false, true);
     showParallax(t);
     // Preload at once at a normal pace. Hold off only while a key is held down.
@@ -2564,6 +2750,8 @@
     stamp++;
     resetPromptButton();
     current = null;
+    shownPost = null;
+    posts.clear();
     resetTrail();
     stopParallax();
     clearTimeout(previewTimer);
@@ -2668,14 +2856,24 @@
     let steps = 0,
       anchored = false;
     try {
+      if (posts.has(from.id) || dotsOf(from.root).length) {
+        const next = await nextInPost(from, dir, token, from.id);
+        if (next && token === stamp) {
+          const t = { ...next };
+          if (current) addStop(t, dir);
+          else if ((await onCard(from.root, () => showOnCard(t))) && token === stamp) open(t);
+          return;
+        }
+      }
       for (let idle = 0; idle < searchIdle && steps < searchSteps && token === stamp; idle++) {
         const list = listing(last.group);
-        const idx = list.findIndex((t) => t.id === last.id);
+        const idx = placeOf(list, last.id);
         if (idx >= 0) {
           last = list[idx];
           anchored = true;
         }
-        const next = neighbor(list, idx, dir);
+        const next = await pick(list, idx, dir, token);
+        if (token !== stamp) break;
         if (next) {
           if (current) {
             // Scroll now only if this step ran short of mounted cards.
@@ -2767,6 +2965,29 @@
     refreshMarks();
     syncButtons();
   }
+  const queuedKeys = new Set();
+  async function leaveHidden(t, list, i) {
+    const token = stamp;
+    const forward = trailIndex(1),
+      back = trailIndex(-1);
+    if (forward >= 0) return replay(forward);
+    const find = async (dir) => {
+      const near = posts.has(t.id) && (await nextInPost(t, dir, token, t.id));
+      return near ? { ...near } : token === stamp && pick(list, i, dir, token);
+    };
+    const next = await find(1);
+    if (token !== stamp) return;
+    if (next) {
+      addStop(next);
+      return follow();
+    }
+    if (back >= 0) return replay(back);
+    const previous = await find(-1);
+    if (token !== stamp) return;
+    if (!previous) return close();
+    addStop(previous, -1);
+    follow();
+  }
   function run(k, t) {
     if (!t) return;
     // Repeated or impatient presses must not restart a search under way.
@@ -2787,6 +3008,19 @@
       window.open(t.href, '_blank', 'noopener,noreferrer');
       return;
     }
+    // Another image of this post may be on its card. Turn to the right one first.
+    if (/^[0-4c]$/.test(k) && posts.has(t.id)) {
+      const key = t.id + k;
+      if (queuedKeys.has(key)) return;
+      queuedKeys.add(key);
+      onCard(posts.get(t.id).root, async () => {
+        if (!(await showOnCard(t))) flash('Card no longer loaded. Close and reopen it.');
+        else if (k === '0') await clearReactions(t);
+        else if (k === 'c') collection(t);
+        else await react(t, k - 1);
+      }).finally(() => queuedKeys.delete(key));
+      return;
+    }
     if (k === '0') {
       clearReactions(t);
       return;
@@ -2802,24 +3036,9 @@
       return;
     }
     if (k === 'h') {
-      const forward = trailIndex(1),
-        back = trailIndex(-1);
       const list = current ? listing(t.group) : [];
-      const i = list.findIndex((x) => x.id === t.id);
-      const next = neighbor(list, i, 1);
-      const previous = neighbor(list, i, -1);
       toggle(hidden, 'hidden', t.id);
-      if (current && hidden.has(t.id)) {
-        if (forward >= 0) replay(forward);
-        else if (next) {
-          addStop(next);
-          follow();
-        } else if (back >= 0) replay(back);
-        else if (previous) {
-          addStop(previous, -1);
-          follow();
-        } else close();
-      }
+      if (current && hidden.has(t.id)) leaveHidden(t, list, placeOf(list, t.id));
       flash((hidden.has(t.id) ? 'Hidden locally' : 'Restored') + '  ·  #' + t.id);
       return;
     }
@@ -3140,6 +3359,7 @@
     queueVersions();
     lastURL = location.href;
     stamp++;
+    posts.clear();
     if (current) close(false);
     queueMarks();
   }
