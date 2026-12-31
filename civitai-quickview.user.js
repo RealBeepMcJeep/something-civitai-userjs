@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.13.1
+// @version      1.14.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -1097,7 +1097,11 @@
     if (!response.ok) throw Object.assign(Error('Request failed'), { status: response.status });
     return response;
   }
+  // Civitai can refuse its private endpoints and point scripts to the public API. Do as it says
+  // for the rest of this tab.
+  let privateRefused = false;
   async function query(name, input, signal) {
+    if (privateRefused) throw Object.assign(Error('Refused earlier'), { status: 401 });
     const url = '/api/trpc/' + name + '?input=' + encodeURIComponent(JSON.stringify({ json: input }));
     const reply = await (await request(url, signal)).json();
     if (reply?.error || !reply?.result)
@@ -1176,6 +1180,70 @@
     }
     return prefix + (status ? source + ' returned HTTP ' + status + '. ' : '') + 'Press Enter to retry.';
   }
+  // The public API identifies resources only by version number. Look up what a person needs:
+  // the model's name, its page and the version's name. One request per version in each tab.
+  const versionNames = new Map();
+  const unnamed = (r) => r.version && !r.model && !r.gone && (!r.name || /^Version #/.test(r.name));
+  function lookUpVersion(version) {
+    let lookup = versionNames.get(version);
+    if (!lookup) {
+      // Not tied to one image. The next one often uses the same resources.
+      lookup = request('/api/v1/model-versions/' + version, AbortSignal.timeout(10000))
+        .then(async (response) => {
+          const v = await response.json();
+          if (numericId(v?.id) !== version || !v.model?.name) throw Error('Unexpected version');
+          const files = Array.isArray(v.files) ? v.files : [];
+          return {
+            info: {
+              model: numericId(v.modelId),
+              name: v.model.name,
+              versionName: v.name,
+              base: v.baseModel,
+              type: v.model.type,
+            },
+            // What an image made elsewhere can call this version.
+            aliases: files
+              .flatMap((f) => [...Object.values(f?.hashes || {}), String(f?.name).replace(/\.\w+$/, '')])
+              .map((x) => String(x).toLowerCase()),
+          };
+        })
+        .catch((error) => {
+          if (error.status === 404) return { info: { gone: true, name: undefined }, aliases: [] };
+          versionNames.delete(version);
+          throw error;
+        });
+      versionNames.set(version, lookup);
+      if (versionNames.size > 1024) versionNames.delete(versionNames.keys().next().value);
+    }
+    return lookup;
+  }
+  async function nameResources(d, signal, update) {
+    const queue = d.resources.filter(unnamed);
+    if (!queue.length) return false;
+    let found = false;
+    async function next() {
+      for (let r; !signal.aborted && (r = queue.shift()); ) {
+        try {
+          const { info, aliases } = await lookUpVersion(r.version);
+          Object.assign(r, info);
+          r.strength ??= d.used?.find((u) => [u.hash, u.name].some((x) => aliases.includes(x)))?.weight;
+          found = true;
+        } catch (error) {
+          r.failed = true;
+          if (error.status === 429) for (const rest of queue.splice(0)) rest.failed = true;
+        }
+      }
+    }
+    await Promise.all([next(), next(), next(), next()]);
+    if (signal.aborted) return false;
+    d.resources = sortResources(d.resources);
+    update?.(d);
+    return found;
+  }
+  const sortResources = (list) => {
+    const rank = (r) => (/^(checkpoint|diffusionmodel|model)$/i.test(r.type) ? 0 : /^vae$/i.test(r.type) ? 2 : 1);
+    return [...list].sort((a, b) => rank(a) - rank(b));
+  };
   // Only ask the current site's public API for this exact image. It can
   // return either an ordinary metadata object or {id, meta: {...}}.
   async function publicDetails(id, signal) {
@@ -1186,29 +1254,38 @@
     const response = await request('/api/v1/images?' + params, signal);
     const result = await response.json();
     const item = result?.items?.find((row) => numericId(row?.id) === id);
-    if (!item || item.hideMeta || !item.meta) return;
-    const envelope = item.meta;
+    if (!item || item.hideMeta) return;
+    const envelope = item.meta || {};
     if (envelope.meta && envelope.id != null && numericId(envelope.id) !== id) return;
     const meta = envelope.meta || envelope;
     if (!meta || typeof meta !== 'object') return;
-    const versions = Array.isArray(meta.civitaiResources) ? meta.civitaiResources : [];
-    const resources = versions
-      .filter((r) => numericId(r?.modelVersionId))
-      .map((r) => ({
-        ...r,
-        name: r.modelName || r.name || 'Version #' + r.modelVersionId,
-        strength: r.strength ?? r.weight,
-      }));
-    const d = selectGeneration({ meta, resources });
+    const made = Array.isArray(meta.civitaiResources) ? meta.civitaiResources : [];
+    const resources = new Map();
+    for (const r of made) {
+      const version = numericId(r?.modelVersionId);
+      if (version && !resources.has(version)) resources.set(version, { ...r, strength: r.strength ?? r.weight });
+    }
+    // Civitai lists what it recognized in other images here, not in their metadata.
+    for (const id of Array.isArray(item.modelVersionIds) ? item.modelVersionIds : []) {
+      const version = numericId(id);
+      if (version && !resources.has(version)) resources.set(version, { modelVersionId: version });
+    }
+    const d = selectGeneration({ meta, onSite: made.length > 0, resources: [...resources.values()] });
     if (!hasDetails(d)) return;
-    d.publicSource = true;
+    if (!item.meta) d.notice = 'No prompt or settings shared for this image.';
+    d.resources = sortResources(d.resources);
+    d.publicSource = 2;
+    d.used = (Array.isArray(meta.resources) ? meta.resources : [])
+      .filter((r) => r && nonEmpty(r.weight))
+      .map((r) => ({
+        hash: r.hash && String(r.hash).toLowerCase(),
+        name: r.name && String(r.name).toLowerCase(),
+        weight: r.weight,
+      }));
+    d.shared = { username: item.username, date: item.createdAt, rating: item.browsingLevel };
     return d;
   }
-  // Civitai can refuse its private endpoint and point scripts to the public API. Do as it says
-  // for the rest of this tab.
-  let privateRefused = false;
   async function privateDetails(id, signal) {
-    if (privateRefused) throw Object.assign(Error('Refused earlier'), { status: 401 });
     try {
       return await query('image.getGenerationData', { id }, signal);
     } catch (error) {
@@ -1267,18 +1344,18 @@
     }
     if (signal.aborted) throw Error('Cancelled');
     // Let the user read, expand and copy a prompt while the social data loads.
-    if (image && hasDetails(d)) preview(d);
-    const [tags, creator] = await extras;
+    if ((image || d.publicSource) && hasDetails(d)) preview(d);
+    const [[tags, creator]] = await Promise.all([extras, nameResources(d, signal, preview)]);
     if (signal.aborted && !hasDetails(d)) throw Error('Cancelled');
-    const user = creator.value?.username ? creator.value : image?.user;
+    const user = creator.value?.username ? creator.value : image?.user || d.shared;
     const picture = user?.profilePicture || image?.user?.profilePicture;
     const stats = user?.stats;
     d.author = user?.username;
     d.avatar = picture?.nsfwLevel <= 2 && /^[\da-f-]{36}$/i.test(picture.url) ? picture.url : null;
     d.followers = stats?.followerCountAllTime;
     d.reactions = stats?.reactionCountAllTime;
-    d.date = image?.publishedAt || image?.createdAt;
-    d.rating = image?.nsfwLevel;
+    d.date = image?.publishedAt || image?.createdAt || d.shared?.date;
+    d.rating = image?.nsfwLevel ?? d.shared?.rating;
     d.tags = (Array.isArray(tags.value) ? tags.value : [])
       .filter((t) => t?.name && (location.hostname !== 'civitai.com' || !(t.nsfwLevel > 2)))
       .map((t) => ({ name: t.name, id: numericId(t.id), level: t.nsfwLevel, score: t.score }));
@@ -1298,6 +1375,7 @@
     for (const { controller } of pendingMeta.values()) controller.abort();
     pendingMeta.clear();
     metadata.clear();
+    versionNames.clear();
   }
   function warnStorage() {
     if (storageWarning) return;
@@ -1430,15 +1508,34 @@
   }
   async function loadDetails(id, key, task, refresh) {
     const { signal } = task.controller;
-    if (!refresh) {
-      const entry = await cached(id, key, signal);
-      if (entry) return entry;
-    }
-    if (signal.aborted) throw Error('Cancelled');
-    const { data, owner } = await retrieve(Number(id), signal, (d) => {
+    const show = (d) => {
       task.partial = d;
       task.preview?.(d);
-    });
+    };
+    let old;
+    if (!refresh) {
+      const entry = await cached(id, key, signal);
+      // Snapshots from before 1.14 can lack resources, or list them only by number.
+      old = entry?.data.publicSource === true ? entry : null;
+      if (entry && !old) {
+        // Try again for names that could not be loaded when it was saved.
+        if (entry.data.resources?.some(unnamed)) {
+          show(entry.data);
+          if ((await nameResources(entry.data, signal, show)) && viewerAccount() && !signal.aborted)
+            await saveRecord(key, entry, signal).catch(() => {});
+        }
+        return entry;
+      }
+    }
+    if (signal.aborted) throw Error('Cancelled');
+    let data, owner;
+    try {
+      ({ data, owner } = await retrieve(Number(id), signal, show));
+    } catch (error) {
+      if (old && !signal.aborted) return old;
+      throw error;
+    }
+    if (old && !hasDetails(data)) return old;
     const entry = { data, savedAt: Date.now() };
     if (
       signal.aborted ||
@@ -1503,7 +1600,9 @@
     aside .download{background:#1771bf;color:white;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;text-decoration:none;font-size:15px;flex-shrink:0}
     aside .muted{color:#a6aab4;font-size:12px}
     aside .prose{white-space:pre-wrap;color:#b7bbc5;margin-top:5px}
-    aside .short{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+    aside .sub+.badge,aside .sub+.badge+.badge{font-size:9px;padding:2px 6px}
+    aside .clamp{position:relative}
+    aside .short{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
     aside .bio{border:1px solid #383b40;background:linear-gradient(145deg,#24272c,#161719)}
     aside .avatar{width:48px;height:48px;object-fit:cover;border-radius:50%;background:#32425a;display:grid;place-items:center;font-size:19px;color:white}
     aside .bio .row+.row{margin-top:12px}
@@ -1511,6 +1610,8 @@
     aside .bio .name:hover,aside .tag:hover{text-decoration:underline}
     aside .tags{padding:0 3px}
     aside .more{margin-top:5px;padding-left:0;font-size:13px}
+    aside .short+.more,aside .short+.more:hover{position:absolute;right:0;bottom:0;margin:0;padding:0 0 0 34px;font-size:inherit;line-height:inherit;background:linear-gradient(to right,#24262a00,#24262a 26px)}
+    aside .short+.more::before{content:"… ";color:#b7bbc5}
     aside .tools{margin-left:auto}
     aside .tools>button:not(.copy){font-size:17px;line-height:1.2}
     aside .copy::before{content:"";display:inline-block;vertical-align:-1px;margin-right:6px;width:8px;height:9px;border:1.5px solid;border-radius:2px;box-shadow:-3px -3px 0 -1px #24262a,-3px -3px 0 0 currentColor}
@@ -1567,7 +1668,7 @@
       parent,
       label === 'all' ? 'COPY ALL' : 'Copy',
       'Copy ' + label,
-      () => writeClipboard(value, label),
+      () => writeClipboard(typeof value === 'function' ? value() : value, label),
       'copy',
     );
   }
@@ -1615,6 +1716,62 @@
       'more',
     );
   }
+  const typeNames = { TextualInversion: 'Embedding', LoCon: 'LyCORIS', diffusionmodel: 'Checkpoint' };
+  let resourceGroup;
+  function drawResources(d) {
+    const group = resourceGroup;
+    group.replaceChildren();
+    add(group, 'div', 'sub', 'Resources used');
+    expandable(group, d.resources, 3, (r, container) => {
+      const row = add(container || group, 'div', 'row model');
+      const names = add(row, 'div', 'stretch');
+      const waiting = unnamed(r);
+      // Civitai sends /model-versions/<number> on to the model's page.
+      const path = r.model
+        ? '/models/' + r.model + (r.version ? '?modelVersionId=' + r.version : '')
+        : waiting
+          ? '/model-versions/' + r.version
+          : null;
+      const label = waiting
+        ? r.failed
+          ? 'Open model page'
+          : 'Loading name…'
+        : r.name || r.versionName || (r.gone ? 'Removed or private model' : 'Resource');
+      const name = link(names, 'name', label, path);
+      name.title = label;
+      const under = waiting
+        ? r.failed && 'Name unavailable · version ' + r.version
+        : r.gone
+          ? 'Version ' + r.version
+          : [...new Set([r.versionName, r.base])].filter(Boolean).join(' · ');
+      if (under) add(names, 'div', 'muted name', under).title = under;
+      if (r.version && !r.gone)
+        link(row, 'download', '⤓', '/api/download/models/' + r.version).title =
+          'Download ' + (waiting ? 'version ' + r.version : label);
+      if (r.type) add(row, 'span', 'badge', typeNames[r.type] || r.type);
+      // A checkpoint is not mixed in at a strength.
+      if (+r.strength && !/^(checkpoint|diffusionmodel)$/i.test(r.type))
+        add(row, 'span', 'badge neutral', r.strength);
+    });
+  }
+  // The settings Civitai lists, in its order. The rest stay available under "Show more".
+  const paramOrder =
+    'workflow priority outputformat basemodel sampler scheduler cfgscale steps clipskip seed quantity size'.split(' ');
+  function readableParams(d) {
+    const value = (name) => d.params.find(([k]) => k.toLowerCase() === name)?.[1];
+    const params = [...d.params],
+      width = value('width'),
+      height = value('height');
+    if (width && height && !nonEmpty(value('size'))) params.push(['size', width + ' × ' + height]);
+    const extra = ([k, v]) =>
+      typeof v === 'boolean' ||
+      (/^[A-Z]/.test(k) && k !== 'Size' && !(k === 'Model' && !d.resources.length)) ||
+      (/^(width|height)$/i.test(k) && width && height) ||
+      (/^(ecosystem|surface)$/i.test(k) && value('basemodel'));
+    const rank = ([k]) => (paramOrder.indexOf(k.toLowerCase()) + 1 || 99);
+    const shown = params.filter((p) => !extra(p)).sort((a, b) => rank(a) - rank(b));
+    return { shown, rest: params.filter(extra) };
+  }
   function drawDetails(d) {
     info.replaceChildren();
     const card = add(info, 'div', 'card'),
@@ -1622,13 +1779,19 @@
     add(heading, 'div', 'heading', 'Generation data');
     const tools = add(heading, 'div', 'row tools');
     if (hasDetails(d)) {
-      const lines = [
-        d.prompt,
-        d.negative && 'Negative prompt: ' + d.negative,
-        d.params.map(([k, v]) => k + ': ' + v).join(', '),
-        ...d.resources.map((r) => [r.name, r.versionName, r.type, r.strength].filter(nonEmpty).join(' · ')),
-      ];
-      copy(tools, 'all', lines.filter(Boolean).join('\n'));
+      // Built when copied, because resource names can arrive after this is drawn.
+      copy(tools, 'all', () =>
+        [
+          d.prompt,
+          d.negative && 'Negative prompt: ' + d.negative,
+          d.params.map(([k, v]) => k + ': ' + v).join(', '),
+          ...d.resources.map((r) =>
+            [r.name || 'Version ' + r.version, r.versionName, r.type, r.strength].filter(nonEmpty).join(' · '),
+          ),
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
     }
     action(tools, '↻', 'Refresh details', () => generation(current, true));
     const content = add(card, 'div');
@@ -1636,26 +1799,10 @@
       content.hidden = !content.hidden;
       b.textContent = content.hidden ? '⌄' : '⌃';
     });
-    if (d.publicSource) add(content, 'div', 'muted', 'Civitai public API · Some details may be missing');
     if (d.notice) add(content, 'div', 'group prose', d.notice);
     if (d.resources.length) {
-      const group = add(content, 'div', 'group');
-      add(group, 'div', 'sub', 'Resources used');
-      expandable(group, d.resources, 3, (r, container) => {
-        const row = add(container || group, 'div', 'row model');
-        const names = add(row, 'div', 'stretch');
-        const path = r.model
-          ? '/models/' + r.model + (r.version ? '?modelVersionId=' + r.version : '')
-          : null;
-        const name = link(names, 'name', r.name || r.versionName || 'Resource', path);
-        name.title = name.textContent;
-        add(names, 'div', 'muted', [r.versionName, r.base].filter(Boolean).join(' · '));
-        if (r.version)
-          link(row, 'download', '⤓', '/api/download/models/' + r.version).title =
-            'Download ' + name.textContent;
-        if (r.type) add(row, 'span', 'badge', r.type);
-        if (nonEmpty(r.strength)) add(row, 'span', 'badge neutral', r.strength);
-      });
+      resourceGroup = add(content, 'div', 'group');
+      drawResources(d);
     }
     for (const [label, text] of [
       ['Prompt', d.prompt],
@@ -1666,14 +1813,16 @@
         row = add(group, 'div', 'row');
       add(row, 'div', 'sub', label);
       if (label === 'Prompt') {
-        if (d.onSite) add(row, 'span', 'badge', 'Civitai Generator');
+        if (d.onSite || d.publicSource === 2)
+          add(row, 'span', 'badge', d.onSite ? 'Civitai Generator' : 'External Generator');
         if (d.process) add(row, 'span', 'badge', d.process);
       }
       copy(add(row, 'div', 'tools'), label.toLowerCase(), text);
-      const prose = add(group, 'div', 'prose short', text);
+      const clamp = add(group, 'div', 'clamp');
+      const prose = add(clamp, 'div', 'prose short', text);
       if (prose.scrollHeight > prose.clientHeight + 1) {
         action(
-          group,
+          clamp,
           'Show more',
           'Expand or collapse ' + label,
           (b) => {
@@ -1688,7 +1837,10 @@
       add(group, 'div', 'sub', 'Other metadata');
       const chips = add(group, 'div', 'row');
       chips.style.marginTop = '6px';
-      for (const [k, v] of d.params) add(chips, 'span', 'badge', k + ': ' + v);
+      const { shown, rest } = readableParams(d);
+      expandable(chips, [...shown, ...rest], shown.length, ([k, v], container) =>
+        add(container || chips, 'span', 'badge', k + ': ' + v),
+      );
     }
   }
   function drawContext(d) {
@@ -1766,7 +1918,9 @@
     try {
       ({ data, savedAt } = await generationData(t.id, refresh, (d) => {
         if (stale()) return;
-        drawDetails(d);
+        // Names arrive later. Leave the rest alone, such as a prompt being read.
+        if (partial === d && resourceGroup?.isConnected) drawResources(d);
+        else drawDetails(d);
         partial = d;
       }));
     } catch (error) {
@@ -1780,7 +1934,10 @@
         info,
         'div',
         'muted',
-        'Snapshot · ' + new Date(savedAt).toLocaleString() + ' · ↻ to refresh',
+        (data.publicSource ? 'From Civitai’s public API' : 'Snapshot') +
+          ' · ' +
+          new Date(savedAt).toLocaleString() +
+          ' · ↻ to refresh',
       );
       stamp.style.margin = '14px 4px';
     }

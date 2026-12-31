@@ -1,4 +1,5 @@
 """Offline regressions: shared marks, long skip searches, reactions, video, layout and preloading."""
+import re
 from playwright.sync_api import expect, sync_playwright
 from test_quickview import SCRIPT, STUBS, tile
 
@@ -319,6 +320,87 @@ def public_rating(browser, domain):
     finish(p)
 
 
+def resource_names(browser, domain):
+    """The panel names each model and links to it, as the site does, instead of listing numbers."""
+    stub = """window.calls=[];window.down=0;window.GM_setClipboard=s=>window.copied=s;
+    const NAMES={71:[7,'Big Checkpoint','v2.0','Checkpoint'],72:[8,'Fancy Style','v1','LORA'],74:[9,'Soft Light','v3','LoCon']};
+    window.fetch=async url=>{
+      const u=new URL(url),last=u.pathname.split('/').pop();
+      if(u.pathname.startsWith('/images/'))return new Response('<html></html>');
+      calls.push(last);
+      if(last==='image.getGenerationData')return new Response('{}',{status:401});
+      if(u.pathname.includes('/model-versions/')){
+        await new Promise(r=>setTimeout(r,200));
+        if(down)return new Response('{}',{status:down});
+        const v=NAMES[last];
+        if(!v)return new Response('{"error":"Model not found"}',{status:404});
+        return Response.json({id:+last,modelId:v[0],name:v[2],baseModel:'Illustrious',model:{name:v[1],type:v[3]},
+          files:last==='72'?[{name:'fancy.safetensors',hashes:{AutoV3:'ABCDEF123456'}}]:[]});
+      }
+      const id=+u.searchParams.get('imageId');
+      const made={prompt:'Knight one,\\nsilver armor,\\n'+'long detail, '.repeat(60),seed:5,steps:29,width:1024,height:1536,cfgScale:7,
+        workflow:'txt2img',baseModel:'Illustrious',ecosystem:'Illustrious','Created Date':'2026-12-26T0546:14Z',enhancedCompatibility:false,
+        civitaiResources:[{type:'lora',weight:.25,modelVersionId:72},{type:'checkpoint',weight:1,modelVersionId:71},{type:'lora',weight:1,modelVersionId:73}]};
+      const files=[{hash:'ABCDEF123456',weight:.8,name:'renamed',type:'lora'},{hash:'x',name:'big',type:'model'}];
+      const item={1:{meta:{id,meta:made},modelVersionIds:[71,72,73]},
+        2:{meta:{id,meta:{prompt:'Made elsewhere',Model:'big.safetensors',seed:9,resources:files}},username:'Someone',createdAt:'2026-12-30T15:51:22Z',browsingLevel:2,modelVersionIds:[72,71]},
+        3:{meta:null,modelVersionIds:[74]},4:{meta:{id,meta:{prompt:'Unknown',Model:'mystery.safetensors'}},modelVersionIds:[]}}[id];
+      return Response.json({items:[{id,...item}]});
+    };"""
+    p = load(browser, domain, VIRTUAL.replace("TOTAL", "40"), stub)
+    info = p.locator("#civitai-quickview aside")
+    rows = info.locator(".model")
+    p.locator("a").first.click()
+    p.keyboard.press("i")
+    # The prompt is readable at once, and stays open when the names arrive.
+    expect(rows.first).to_contain_text("Loading name")
+    info.get_by_text("Show more", exact=True).click()
+    expect(rows.nth(0)).to_contain_text("Big Checkpoint")
+    expect(info.get_by_text("Show less")).to_be_visible()
+    text = [re.sub(r"\s+", " ", x) for x in rows.all_inner_texts()]
+    assert "v2.0 · Illustrious" in text[0] and "CHECKPOINT" in text[0].upper() and " 1" not in text[0], text
+    assert "Fancy Style" in text[1] and "0.25" in text[1], text
+    assert "Removed or private model" in text[2] and "Version 73" in text[2], text
+    links = rows.locator("a.name").evaluate_all("a=>a.map(x=>x.href)")
+    assert links == [f"https://civitai.{domain}/models/7?modelVersionId=71",
+                     f"https://civitai.{domain}/models/8?modelVersionId=72"], links
+    assert rows.nth(2).locator("a").count() == 0
+    expect(info).to_contain_text("Civitai Generator")
+    # Settings in the site's order. The rest are one click away, and always in Copy all.
+    chips = info.locator(".group").last.locator(".badge:visible")
+    assert chips.all_text_contents() == ["workflow: txt2img", "baseModel: Illustrious", "cfgScale: 7",
+                                         "steps: 29", "seed: 5", "size: 1024 × 1536"], chips.all_text_contents()
+    info.get_by_text("Show 5 more").click()
+    assert "Created Date: 2026-12-26T0546:14Z" in chips.all_text_contents()
+    info.get_by_title("Copy all").click()
+    copied = p.evaluate("copied")
+    assert "Fancy Style · v1 · LORA · 0.25" in copied and "enhancedCompatibility: false" in copied, copied
+    # Made elsewhere: the site still recognizes the models. Known names are not asked for again.
+    p.keyboard.press("j")
+    expect(info).to_contain_text("Made elsewhere")
+    expect(rows).to_have_count(2)
+    assert [r.split("\n")[0] for r in rows.all_inner_texts()] == ["Big Checkpoint", "Fancy Style"]
+    # Its strength comes from the file it names, and the creator from the same public record.
+    assert re.sub(r"\s+", " ", rows.nth(1).inner_text()).endswith("LORA 0.8"), rows.nth(1).inner_text()
+    for text in ("External Generator", "Someone", "PG-13", "Uploaded"):
+        expect(info).to_contain_text(text)
+    asked = p.evaluate("calls.filter(c=>/^\\d+$/.test(c)).sort()")
+    assert asked == ["71", "72", "73"], asked
+    # No answer for a name: a working link, then the name on the next visit.
+    p.evaluate("down=503")
+    p.keyboard.press("j")
+    expect(info).to_contain_text("No prompt or settings shared")
+    expect(rows).to_contain_text("Name unavailable · version 74")
+    assert rows.locator("a.name").get_attribute("href") == f"https://civitai.{domain}/model-versions/74"
+    p.keyboard.press("j")
+    expect(info).to_contain_text("Model: mystery.safetensors")
+    p.evaluate("down=0")
+    p.keyboard.press("k")
+    expect(rows).to_contain_text("Soft Light")
+    expect(rows).to_contain_text("LyCORIS")
+    finish(p)
+
+
 # Cards like the site's post cards: one image mounted at a time, and a dot for each.
 POSTS = """<!doctype html><style>body{margin:0}main{display:flex;gap:9px}main>div{width:200px}a{display:block}
 .blurred{filter:blur(9px)}</style><main class="x_queries"></main><script>
@@ -630,6 +712,7 @@ def run(browser, domain):
     size_setting(browser, domain)
     card_thumb(browser, domain)
     public_rating(browser, domain)
+    resource_names(browser, domain)
     post_images(browser, domain)
     parallax_offline(browser, domain)
     front(browser, domain)

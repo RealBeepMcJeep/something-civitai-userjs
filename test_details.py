@@ -185,6 +185,27 @@ def check(browser, domain):
     visit()
     expect(box).to_contain_text("Legacy prompt")
     assert len(requests) == 20
+    # A snapshot from the public API before 1.14 lacks model names. Fetch it once more, but
+    # keep showing it if that fails.
+    viewer = 15
+    failed = True
+    p.evaluate("""() => marks['details.v1.1'] = [{
+        key:location.hostname+'/15/1',expires:Date.now()+5000,
+        data:{prompt:'Old public prompt',publicSource:true,params:[],tags:[],
+              resources:[{version:9,name:'Version #9',type:'lora'}]}
+    }]""")
+    visit()
+    expect(box).to_contain_text("Old public prompt")
+    failed = False
+    visit()
+    expect(box).to_contain_text("Watercolor, late")
+    expect(box.locator(".model").first).to_contain_text("Sunlight")
+    expect(box).to_contain_text("14.5K followers")
+    upgraded = len(requests)
+    visit()
+    expect(box).to_contain_text("Watercolor, late")
+    assert len(requests) == upgraded
+    del requests[20:]
     # Denied site storage must leave generation usable in memory.
     blocked = True
     visit()
