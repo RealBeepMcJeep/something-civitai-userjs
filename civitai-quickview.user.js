@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.14.1
+// @version      1.14.2
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -39,7 +39,7 @@
     'input,select,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox],[role=combobox],[role=slider],[role=spinbutton]';
   const modal = '[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open],[role=menu]';
   const supported = () =>
-    /^\/(?:$|home\/?$|images\/?$|models\/\d+(?:\/|$)|search\/images(?:\/|$)|user\/[^/]+\/images(?:\/|$)|collections(?:\/|$))/.test(
+    /^\/(?:$|home\/?$|(?:images|videos)\/?$|models\/\d+(?:\/|$)|search\/images(?:\/|$)|user\/[^/]+\/(?:images|videos)(?:\/|$)|collections(?:\/|$))/.test(
       location.pathname,
     );
   // The front page is a stack of short blocks. Treat it as one gallery.

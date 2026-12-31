@@ -8,7 +8,7 @@ Review images in a Civitai feed without opening a detail page for every image. T
 
 1. Install [Violentmonkey for Firefox](https://addons.mozilla.org/firefox/addon/violentmonkey/).
 2. Open the install link above and confirm installation in Violentmonkey. Leave updates enabled.
-3. Reload any Civitai tabs. Use the front page, pick a model gallery or set your filters on `/images`. Hover an image or video and press **Space**, or click it. Use **J** and **K** to move through the gallery.
+3. Reload any Civitai tabs. Use the front page, pick a model gallery or set your filters on `/images` or `/videos`. The image and video tabs of a profile, image search and collections work too. Hover an image or video and press **Space**, or click it. Use **J** and **K** to move through the gallery.
 
 The key bindings are the same on macOS and Windows. Sign in to Civitai on the domain you are using for generation data, Civitai reactions or collections. Local dislikes work signed out. No API key is required. Disable other scripts that replace the lightbox or intercept the same keys while using Quickview.
 

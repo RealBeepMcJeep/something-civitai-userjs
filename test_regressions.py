@@ -103,6 +103,50 @@ def video(browser, domain):
     finish(p)
 
 
+def video_pages(browser, domain):
+    """The videos page and a profile's video tab open Quickview like the images page."""
+    def card(i):
+        base = f"https://image.civitai.com/acct/uuid{i}/"
+        return re.sub(r"<img[^>]*>", f'''<div onclick="window.toggled=true"><video draggable="true" preload="none" muted loop
+            poster="{base}anim=false,transcode=true,width=450,optimized=true/{i}.jpeg" width="220" height="230">
+            <source src="{base}transcode=true,width=450,optimized=true/{i}.webm" type="video/webm">
+            <source src="{base}transcode=true,width=450,optimized=true/{i}.mp4" type="video/mp4"></video></div>''', tile(i, "feed"))
+    markup = STYLE + "".join(map(card, (1, 2, 3))) + "</main>"
+    follow = "window.followed=0;addEventListener('click',e=>{if(e.target.closest('a')){followed++;e.preventDefault()}});"
+    for path in ("/videos", "/videos?tags=5&sort=Newest", "/user/Some_one/videos"):
+        p = load(browser, domain, markup, follow, path=path)
+        p.route("**/*.webm", lambda r: None)
+        section = p.locator("#civitai-quickview section")
+        id = p.locator("#civitai-quickview #id")
+        p.locator("#c1 video").click()
+        expect(section).to_be_visible()
+        expect(id).to_have_text("#1")
+        expect(p.locator("#civitai-quickview #stage video")).to_have_attribute(
+            "src", "https://image.civitai.com/acct/uuid1/transcode=true,original=true/1.webm")
+        p.keyboard.press("j")
+        expect(id).to_have_text("#2")
+        p.keyboard.press("Escape")
+        expect(section).to_be_hidden()
+        p.locator("#c3 video").hover()
+        p.keyboard.press("Space")
+        expect(id).to_have_text("#3")
+        # Neither Civitai's link nor its play button got the click.
+        assert p.evaluate("[followed,!!window.toggled]") == [0, False]
+        assert p.url.endswith(path)
+        p.keyboard.press("Escape")
+        # Civitai changes pages without reloading. Leave other pages alone.
+        p.evaluate("history.pushState({},'','/posts')")
+        p.wait_for_timeout(600)
+        p.locator("#c1 video").click()
+        expect(section).to_be_hidden()
+        assert p.evaluate("followed") == 1
+        p.evaluate("u=>history.pushState({},'',u)", path)
+        p.wait_for_timeout(600)
+        p.locator("#c1 video").click()
+        expect(section).to_be_visible()
+        finish(p)
+
+
 def playback(browser, domain):
     def clip(i):
         base = f"https://image.civitai.com/acct/uuid{i}/"
@@ -743,6 +787,7 @@ def run(browser, domain):
     marks(browser, domain)
     reactions(browser, domain)
     video(browser, domain)
+    video_pages(browser, domain)
     playback(browser, domain)
     search(browser, domain)
     capped(browser, domain)
