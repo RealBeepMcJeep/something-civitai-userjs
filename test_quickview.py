@@ -181,10 +181,13 @@ def run(browser, domain, style):
     p.locator('#c3 img').hover()
     key('Space')
     before=p.evaluate('events.length')
+    # Moving on while the row expands must not lose the reaction or retarget it.
     key('4')
     key('ArrowRight')
+    p.wait_for_function('n=>events.length>n',arg=before,timeout=1800)
     p.wait_for_timeout(180)
-    assert p.evaluate('events.length')==before
+    assert p.evaluate('n=>events.slice(n)',before)==[['c3','Cry reaction']]
+    before+=1
     p.locator('#c4 a').evaluate("a=>a.href='/images/901'")
     key('1')
     assert p.evaluate('events.length')==before

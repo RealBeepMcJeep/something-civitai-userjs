@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.9.0
+// @version      1.9.1
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -661,14 +661,17 @@
     }
     scanPositions();
   }
-  function reloadDislikes() {
-    const saved = GM_getValue('dislikes', []);
-    dislikes.clear();
-    for (const id of saved) dislikes.add(id);
+  // Another tab or domain may have saved marks since this one loaded.
+  function reloadSet(set, key) {
+    const saved = GM_getValue(key, []);
+    set.clear();
+    for (const id of saved) set.add(id);
   }
   window.addEventListener('focus', () => {
     buckets.clear();
-    reloadDislikes();
+    reloadSet(stars, 'stars');
+    reloadSet(hidden, 'hidden');
+    reloadSet(dislikes, 'dislikes');
     refreshPreferences();
     refreshMarks();
     syncButtons();
@@ -743,11 +746,9 @@
       key = t.id + ':' + name;
     if (busy.has(key) || clearing.has(t.id) || !live(t)) return;
     busy.add(key);
-    const wasViewer = !!current;
-    const valid = () =>
-      live(t) &&
-      supported() &&
-      (wasViewer ? current?.link === t.link : !current && hovered()?.link === t.link);
+    // The key press named this image. Finish on its exact card even if the user
+    // has moved on, but never on a card that has been recycled or removed.
+    const valid = () => live(t) && supported();
     try {
       let b = badge(t, name);
       if (!b) {
@@ -757,11 +758,12 @@
           for (let i = 0; i < 24 && valid() && !(b = badge(t, name)); i++) await sleep(25);
         }
       }
-      if (!valid()) return;
+      const label = '  ·  #' + t.id;
+      if (!valid()) return flash(ICONS[index] + ' not sent. The card was unloaded' + label);
       if (!b || !b.isConnected || !t.root.contains(b))
-        return flash('No ' + name + ' control here. Check sign-in and reaction visibility.');
+        return flash('No ' + name + ' control here. Check sign-in and reaction visibility.' + label);
       if (b.disabled || b.getAttribute('aria-disabled') === 'true')
-        return flash('Reaction unavailable. Sign in or wait for Civitai.');
+        return flash('Reaction unavailable. Sign in or wait for Civitai.' + label);
       const before = pressed(b);
       b.click();
       for (let i = 0; i < 24; i++) {
@@ -769,11 +771,11 @@
         if (!live(t)) return;
         const after = badge(t, name);
         if (after && pressed(after) !== before) {
-          if (valid()) flash(ICONS[index] + (before ? ' removed' : ' added') + '  ·  #' + t.id);
+          flash(ICONS[index] + (before ? ' removed' : ' added') + label);
           return;
         }
       }
-      if (valid()) flash('No visible change. Check Civitai before retrying.');
+      if (valid()) flash('No visible change. Check Civitai before retrying.' + label);
     } finally {
       busy.delete(key);
     }
@@ -787,15 +789,11 @@
   $('#react').append(reset);
   async function clearReactions(t) {
     if (!live(t) || clearing.has(t.id)) return;
-    const wasViewer = !!current;
-    const valid = () =>
-      live(t) &&
-      supported() &&
-      (wasViewer ? current?.link === t.link : !current && hovered()?.link === t.link);
+    const valid = () => live(t) && supported();
     if (!valid()) return;
     clearing.add(t.id);
     try {
-      reloadDislikes();
+      reloadSet(dislikes, 'dislikes');
       const local = dislikes.has(t.id);
       if (local) toggle(dislikes, 'dislikes', t.id);
       // Only existing, active reactions may be clicked. Never guess based on
@@ -805,7 +803,7 @@
         b.disabled || b.getAttribute('aria-disabled') === 'true' || b.hasAttribute('data-disabled');
       const updating = () => LABELS.some((name) => busy.has(t.id + ':' + name));
       for (let i = 0; i < 40 && valid() && updating(); i++) await sleep(35);
-      if (!valid()) return;
+      if (!valid()) return flash('Reactions not cleared. The card was unloaded · #' + t.id);
       if (updating()) return flash('Reaction still pending. Check the image before clearing.');
       const selected = active();
       let sent = 0;
@@ -2349,6 +2347,12 @@
     if (offset < el.clientHeight * 0.24 || offset > el.clientHeight * 0.76)
       el.scrollBy({ top: offset - el.clientHeight / 2, behavior: 'instant' });
   }
+  // A search through skipped images. Give up only when the feed stops producing
+  // new cards, or after a bounded distance. The next press picks up from there.
+  const searchIdle = 26,
+    searchSteps = 250;
+  let searching = null,
+    resumeSearch = null;
   async function move(dir, from = current) {
     if (!from) return;
     const token = ++stamp;
@@ -2363,57 +2367,102 @@
     // Move the search anchor through skipped cards so a whole screen of
     // excluded thumbnails can scroll out and make room for new results.
     const visited = new Set([from.id]);
+    const viewing = !!current;
     const scroller = origin?.el || scrollParent(from.root);
     const before = scroller.scrollTop;
     const filtersActive = dir > 0 && (skip.opened || skip.gallery || skip.reacted);
-    for (let i = 0; i < 26 && token === stamp; i++) {
-      const list = listing(last.group);
-      const idx = list.findIndex((t) => t.id === last.id);
-      if (idx >= 0) last = list[idx];
-      const next = neighbor(list, idx, dir);
-      if (next) {
-        if (current) {
-          center(next);
-          addStop(next, dir);
-        } else {
-          open(next);
-          center(next);
-          trail[cursor].scroll = scroller.scrollTop;
-        }
-        return;
-      }
-      if (filtersActive && idx >= 0 && list[idx + dir]) {
-        const edge = dir > 0 ? list.at(-1) : list[0];
-        if (!visited.has(edge.id)) {
-          positionOf(edge);
-          visited.add(edge.id);
-          last = edge;
-          center(last);
-          await sleep(110);
-          continue;
-        }
-      }
-      if (i === 0) center(last);
-      if (i === 4 && dir > 0 && last.root?.closest('[data-masonry-item]')) {
-        const el = origin?.el || scrollParent(last.root);
-        el.scrollBy({ top: Math.min(260, el.clientHeight * 0.3), behavior: 'instant' });
-      }
-      await sleep(60);
+    const filters = JSON.stringify(skip);
+    const saved = resumeSearch;
+    resumeSearch = null;
+    if (
+      filtersActive &&
+      saved?.id === from.id &&
+      saved.group === from.group &&
+      saved.url === location.href &&
+      saved.filters === filters
+    ) {
+      last = saved.last;
+      scroller.scrollTo({ top: saved.scroll, behavior: 'instant' });
     }
-    if (token === stamp) {
-      if (filtersActive) scroller.scrollTo({ top: before, behavior: 'instant' });
+    const search = (searching = { from, dir, token });
+    let steps = 0,
+      anchored = false;
+    try {
+      for (let idle = 0; idle < searchIdle && steps < searchSteps && token === stamp; idle++) {
+        const list = listing(last.group);
+        const idx = list.findIndex((t) => t.id === last.id);
+        if (idx >= 0) {
+          last = list[idx];
+          anchored = true;
+        }
+        const next = neighbor(list, idx, dir);
+        if (next) {
+          if (current) {
+            center(next);
+            addStop(next, dir);
+          } else {
+            open(next);
+            center(next);
+            trail[cursor].scroll = scroller.scrollTop;
+          }
+          return;
+        }
+        if (filtersActive && idx >= 0 && list[idx + dir]) {
+          const edge = list.at(-1);
+          if (!visited.has(edge.id)) {
+            const position = positionOf(edge);
+            if (++steps % 8 === 0) flash('Skipping… Image ' + position);
+            visited.add(edge.id);
+            last = edge;
+            center(last);
+            idle = -1;
+            await sleep(110);
+            continue;
+          }
+        }
+        if (idle === 0) center(last);
+        if (idle === 4 && dir > 0 && last.root?.closest('[data-masonry-item]')) {
+          const el = origin?.el || scrollParent(last.root);
+          el.scrollBy({ top: Math.min(260, el.clientHeight * 0.3), behavior: 'instant' });
+        }
+        await sleep(60);
+      }
+      const stopped = token !== stamp;
+      // Another command may already have moved, closed or replaced the viewer.
+      if (stopped && !(viewing && current === from)) return;
+      if (filtersActive) {
+        if (anchored && last.id !== from.id)
+          resumeSearch = {
+            id: from.id,
+            group: from.group,
+            url: location.href,
+            filters,
+            last,
+            scroll: scroller.scrollTop,
+          };
+        scroller.scrollTo({ top: before, behavior: 'instant' });
+      }
+      if (stopped) return;
       flash(
-        filtersActive
-          ? 'No matching image loaded in that direction'
-          : dir > 0
-            ? 'No next image loaded'
-            : 'No previous image loaded',
+        steps >= searchSteps
+          ? 'Everything up to image ' + positionOf(last) + ' is skipped. Press → to keep looking.'
+          : filtersActive
+            ? 'No matching image loaded in that direction'
+            : dir > 0
+              ? 'No next image loaded'
+              : 'No previous image loaded',
       );
+    } finally {
+      if (searching === search) searching = null;
     }
   }
 
   function toggle(set, key, id) {
-    if (set.has(id)) set.delete(id);
+    // Apply the change the user saw on screen to the latest saved list, so
+    // writing this tab's copy cannot discard marks made in another one.
+    const remove = set.has(id);
+    reloadSet(set, key);
+    if (remove) set.delete(id);
     else set.add(id);
     GM_setValue(key, [...set]);
     refreshMarks();
@@ -2421,6 +2470,13 @@
   }
   function run(k, t) {
     if (!t) return;
+    // Repeated or impatient presses must not restart a search under way.
+    const step = ['arrowright', 'arrowdown', 'j'].includes(k)
+      ? 1
+      : ['arrowleft', 'arrowup', 'k'].includes(k)
+        ? -1
+        : 0;
+    if (step && searching?.dir === step && searching.token === stamp && (!current || searching.from === current)) return;
     stamp++;
     if (k === 'escape' || (k === ' ' && current)) {
       close();
@@ -2437,7 +2493,6 @@
       return;
     }
     if (k === '5') {
-      reloadDislikes();
       toggle(dislikes, 'dislikes', t.id);
       flash((dislikes.has(t.id) ? '👎 Disliked locally' : 'Local dislike removed') + '  ·  #' + t.id);
       return;
@@ -2469,8 +2524,8 @@
       flash((hidden.has(t.id) ? 'Hidden locally' : 'Restored') + '  ·  #' + t.id);
       return;
     }
-    if (['arrowright', 'arrowdown', 'j', 'k', 'arrowleft', 'arrowup'].includes(k)) {
-      move(['arrowright', 'arrowdown', 'j'].includes(k) ? 1 : -1, t);
+    if (step) {
+      move(step, t);
       return;
     }
     if (!live(t) && (current !== t || !['p', 'i', 'enter'].includes(k)))
@@ -2807,6 +2862,14 @@
     },
     { passive: true, capture: true },
   );
+  // A search started from a thumbnail scrolls the page. Give it back on request.
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      if (e.isTrusted && searching && !current) stamp++;
+    },
+    { passive: true, capture: true },
+  );
   document.documentElement.addEventListener('pointerleave', () => (pointer = null));
   window.addEventListener('blur', () => (pointer = null));
   window.addEventListener(
@@ -2823,7 +2886,7 @@
         current ||
         !supported() ||
         e.target === host ||
-        e.target.closest('button,[role=button],input,textarea,video,' + modal)
+        e.target.closest('button,[role=button],input,textarea,video[controls],' + modal)
       )
         return;
       const a = e.target.closest(LINK);
@@ -2891,6 +2954,7 @@
       if (e.shiftKey) return;
       const k = e.key.toLowerCase();
       if (k === ',' && !current) return;
+      if (k === 'escape' && searching && !current) stamp++;
       if (!commands.has(k) || (!current && (k === 'escape' || nativeOverlay()))) return;
       if (
         !current &&
@@ -2932,6 +2996,7 @@
     { passive: false },
   );
   function library(set, label, key) {
+    reloadSet(set, key);
     if (!set.size) return flash('No ' + label.toLowerCase() + ' yet.');
     const dlg = document.createElement('dialog');
     dlg.style.cssText =
@@ -2954,7 +3019,6 @@
       a.style.cssText = 'color:#98e3d4;margin-right:18px';
       del.textContent = key === 'hidden' ? 'Unhide' : 'Remove';
       del.onclick = () => {
-        if (set === dislikes) reloadDislikes();
         if (set.has(id)) toggle(set, key, id);
         row.remove();
         title.textContent = label + ' (' + set.size + ')';
@@ -3004,6 +3068,7 @@
       opened = 0,
       total = 0;
     if (clear >= 0) {
+      resumeSearch = null;
       clearTimeout(flushTimer);
       flushTimer = 0;
       pendingViews.clear();
@@ -3370,7 +3435,6 @@
   });
   GM_registerMenuCommand('Quickview · Local dislikes', () => {
     close();
-    reloadDislikes();
     library(dislikes, 'Local dislikes', 'dislikes');
   });
   GM_registerMenuCommand('Quickview · Viewing history', historyDialog);

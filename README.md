@@ -8,7 +8,7 @@ Review images in a Civitai feed without opening a detail page for every image. T
 
 1. Install [Violentmonkey for Firefox](https://addons.mozilla.org/firefox/addon/violentmonkey/).
 2. Open the install link above and confirm installation in Violentmonkey. Leave updates enabled.
-3. Reload any Civitai tabs. Pick a model gallery or set your filters on `/images`. Hover an image and press **Space**, or click it. Use **J** and **K** to move through the gallery.
+3. Reload any Civitai tabs. Pick a model gallery or set your filters on `/images`. Hover an image or video and press **Space**, or click it. Use **J** and **K** to move through the gallery.
 
 The key bindings are the same on macOS and Windows. Sign in to Civitai on the domain you are using for generation data, Civitai reactions or collections. Local dislikes work signed out. No API key is required. Disable other scripts that replace the lightbox or intercept the same keys while using Quickview.
 
@@ -101,6 +101,8 @@ Quickview remembers card positions for the current page as you scroll. It counts
 | Skip seen thumbnails | Were at least half visible in the grid for 750 ms, even if never opened |
 | Skip images I reacted to | Show your Like, Heart, Laugh or Cry on the card, or have your local 👎 |
 
+Next keeps searching while the feed supplies new cards and shows how far it has reached. If it stops without a match, it returns to the current image, and the next press continues from where the search ended. Esc or another command stops a long search.
+
 Any enabled rule can skip an image. All start off. To review images you have never opened, leave **Skip seen thumbnails** off. Otherwise even the grid you just viewed can count. The switches leave the grid intact and you can still click individual tiles. Native reactions depend on what the signed-in site shows on each card.
 
 ## Reset viewing history
@@ -135,7 +137,7 @@ The script stores the image ID in Violentmonkey. It sends no dislike request to 
 
 - Quickview reads the image links mounted by Civitai. It follows the current filters and orders the masonry grid by screen position, top to bottom and left to right. The model showcase and the community gallery have separate navigation. Model carousels can expose just a few slides at a time.
 - The viewer displays the existing preview while loading a larger rendition. It warms up to two images ahead and one behind, with a six-entry in-memory cache. Preloading skips video and respects the browser’s data saver signal. Blurred and unavailable media stay with Civitai.
-- Each native reaction key (1–4) targets the hovered card or the exact card in the viewer. Quickview looks up the named native reaction and expands the row when necessary. It never chooses by position or sends its own reaction request. If the card changes during expansion it cancels the action.
+- Each native reaction key (1–4) targets the hovered card or the exact card in the viewer. Quickview looks up the named native reaction and expands the row when necessary. It never chooses by position or sends its own reaction request. You can move to the next image straight away and the reaction still goes to the one you pressed it on. If that card is unloaded or reused during expansion, Quickview cancels the action and says so.
 - Button colors and messages reflect Civitai’s displayed state. Civitai can roll back a change if the server rejects it. Wait for a pending reaction to finish before toggling it again.
 - C closes the viewer at the selected card and opens the native menu. If the menu text changes, select the collection action manually. No destination is chosen automatically.
 - Local favorites, dislikes and hidden IDs are saved in this script’s Violentmonkey storage. They are shared by both domains in the same browser profile. They are independent of your Civitai account. No analytics, external runtime libraries or background uploads.
@@ -161,6 +163,7 @@ python test_versions.py
 python test_settings.py
 python test_positions.py
 python test_viewer.py
+python test_regressions.py
 ```
 
 The tests use simulated pages, real IndexedDB, simulated Violentmonkey storage and Parallax requests, intercepted media and mock reaction controls. They do not access a real account. For a live smoke test, try both a filtered feed and a model gallery. Check that the highlighted reaction matches the native card after closing. If a shortcut fails, include your Firefox and Violentmonkey versions, page type, key and what happened. Keep account details, cookies, private URLs and full page dumps out of public issues.
