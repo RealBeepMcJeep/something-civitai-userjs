@@ -66,7 +66,8 @@ def run(browser, domain):
     p.locator("#c900 img").click()
     expect(ui.locator("#position")).to_have_text("Image 1")
     key("Escape")
-    p.evaluate("history.pushState({}, '', location.pathname+'?tags=6')")
+    # Swap the cards in one go. A refresh in between would count the old ones too.
+    p.evaluate("document.querySelector('main').replaceChildren();history.pushState({}, '', location.pathname+'?tags=6')")
     mount(31, 40)
     p.locator("#c767 img").click()
     at(33, "≥3")  # No observed cards above this window for the new filter.

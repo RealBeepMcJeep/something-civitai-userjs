@@ -163,28 +163,87 @@ def bar(browser, domain):
 
 
 def sizes(browser, domain):
-    """Preload four images in a fast size, and load the stored file only for zoom."""
+    """Show the CDN's ready-made size first, and ask for more only when it can be seen."""
     markup = VIRTUAL.replace("TOTAL", "400").replace("id/${i+1}/width=450/", "acct/uuid${i+1}/anim=false,width=450,optimized=true/")
-    p = load(browser, domain, markup)
-    asked = []
-    p.on("request", lambda r: asked.append(r.url) if "image.civitai.com" in r.url else None)
-    ui = p.locator("#civitai-quickview")
-    quick = "https://image.civitai.com/acct/uuid{0}/anim=false,width=1200,optimized=true/i.jpg"
+    art = '<svg xmlns="http://www.w3.org/2000/svg" width="{0}" height="{1}"/>'
+    url = lambda i, size: f"https://image.civitai.com/acct/uuid{i}/" + (
+        "original=true" if size == "original" else f"anim=false,width={size},optimized=true") + "/i.jpg"
+    portrait, square, wide = (400, 600), (500, 500), (600, 400)
+    cases = [((2500, 1280), 1, portrait, "auto", 800), ((2500, 1280), 1, square, "auto", 1200),
+             ((2500, 1280), 1, wide, "auto", 1600), ((1800, 920), 2, portrait, "auto", 1200),
+             ((1800, 920), 2, square, "auto", 1600), ((1800, 920), 2, portrait, "800", 800),
+             ((1100, 730), 1, portrait, "1600", 1600), ((1100, 730), 1, portrait, "original", "original"),
+             ((1100, 730), 1, portrait, "nonsense", 800)]
+    for (width, height), dpr, shape, setting, want in cases:
+        name = (width, dpr, shape, setting)
+        p = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=dpr)
+        p.errors, asked = [], []
+        p.on("pageerror", lambda e: p.errors.append(str(e)))
+        p.on("request", lambda r: asked.append(r.url) if "image.civitai.com" in r.url else None)
+        p.route("**/*", lambda r: r.fulfill(content_type="text/html", body=markup)
+                if r.request.resource_type == "document" else r.fulfill(content_type="image/svg+xml", body=art.format(*shape)))
+        p.add_init_script(STUBS + f"marks['image.size']='{setting}';")
+        p.goto(f"https://civitai.{domain}/images")
+        p.evaluate(SCRIPT)
+        p.wait_for_function("!!document.querySelector('[data-cq-tile]')")
+        shown = p.locator("#civitai-quickview #stage img")
+        p.locator("a").first.click()
+        expect(shown).to_have_attribute("src", url(1, want))
+        p.wait_for_timeout(120)
+        ahead = 2 if want == "original" else 4
+        assert {url(i, 800) for i in range(1, 6)} | {url(i, want) for i in range(1, ahead)} <= set(asked), (name, asked)
+        larger = {u for u in asked if "width=450" not in u and "width=800" not in u}
+        assert larger <= {url(i, want) for i in range(1, ahead + 1)}, (name, larger)
+        p.keyboard.press("j")
+        # No thumbnail in between once the image is ready.
+        assert shown.get_attribute("src") == url(2, want), name
+        shown.click()
+        expect(shown).to_have_attribute("src", url(2, "original"))
+        p.keyboard.press("j")
+        expect(shown).to_have_attribute("src", url(3, want))
+        expect(p.locator("#civitai-quickview #stage.expanded")).to_have_count(0)
+        finish(p)
+    # A slow large image must not hold back the ready-made one.
+    p = browser.new_page(viewport={"width": 1800, "height": 920}, device_scale_factor=2)
+    p.errors = []
+    p.route("**/*", lambda r: r.fulfill(content_type="text/html", body=markup) if r.request.resource_type == "document"
+            else None if "width=1200" in r.request.url else r.fulfill(content_type="image/svg+xml", body=art.format(*portrait)))
+    p.add_init_script(STUBS)
+    p.goto(f"https://civitai.{domain}/images")
+    p.evaluate(SCRIPT)
+    p.wait_for_function("!!document.querySelector('[data-cq-tile]')")
     p.locator("a").first.click()
-    expect(ui.locator("#stage img")).to_have_attribute("src", quick.format(1))
-    p.wait_for_timeout(150)
-    assert {quick.format(i) for i in range(1, 6)} <= set(asked), asked
-    assert not [u for u in asked if "original" in u or "width=1920" in u]
+    expect(p.locator("#civitai-quickview #stage img")).to_have_attribute("src", url(1, 800))
+    p.close()
+
+
+def size_setting(browser, domain):
+    """Changing the size improves the open image at once, and the choice is kept."""
+    markup = VIRTUAL.replace("TOTAL", "400")
+    p = load(browser, domain, markup, script=SCRIPT.replace("mode: 'closed'", "mode: 'open'"))
+    ui = p.locator("#civitai-quickview")
+    shown, size, note = ui.locator("#stage img"), ui.locator("#size"), ui.locator("#sizeNote")
+    p.locator("a").first.click()
+    expect(shown).to_have_attribute("src", "https://image.civitai.com/id/1/width=800/i.jpg")
+    p.keyboard.press(",")
+    expect(size).to_have_value("auto")
+    expect(note).to_contain_text("Auto loads 800 px for tall images")
+    size.focus()
+    p.keyboard.press("ArrowDown")
+    p.keyboard.press("ArrowDown")
+    p.keyboard.press("ArrowDown")
+    p.keyboard.press("Enter")
+    expect(size).to_have_value("1600")
+    assert p.evaluate("marks['image.size']") == "1600"
+    expect(shown).to_have_attribute("src", "https://image.civitai.com/id/1/width=1600/i.jpg")
+    ui.locator("#preferences #done").click()
     p.keyboard.press("j")
-    # No thumbnail in between once the image is ready.
-    assert ui.locator("#stage img").get_attribute("src") == quick.format(2)
-    ui.locator("#stage img").click()
-    full = "https://image.civitai.com/acct/uuid2/original=true/i.jpg"
-    expect(ui.locator("#stage img")).to_have_attribute("src", full)
-    assert [u for u in asked if "original" in u] == [full]
-    p.keyboard.press("j")
-    expect(ui.locator("#stage img")).to_have_attribute("src", quick.format(3))
-    expect(ui.locator("#stage.expanded")).to_have_count(0)
+    expect(shown).to_have_attribute("src", "https://image.civitai.com/id/2/width=1600/i.jpg")
+    # Another tab picks up the change when it gets focus.
+    p.evaluate("marks['image.size']='800';dispatchEvent(new Event('focus'))")
+    for _ in range(6):
+        p.keyboard.press("j")
+    expect(shown).to_have_attribute("src", "https://image.civitai.com/id/8/width=800/i.jpg")
     finish(p)
 
 
@@ -306,6 +365,7 @@ def run(browser, domain):
     capped(browser, domain)
     bar(browser, domain)
     sizes(browser, domain)
+    size_setting(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 

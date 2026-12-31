@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.11.0
+// @version      1.12.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -2235,22 +2235,54 @@
 
   // Bound memory use. Only upgrade the width of existing, unblurred CDN images.
   const cache = new Map();
-  // Civitai's CDN prepares sizes on demand. 1200 is one its own cards use and starts
-  // in about a third of the time of larger ones, so ask for more only when it shows.
-  function fitWidth(ratio) {
-    const shown = Math.min(stage.clientWidth, stage.clientHeight * (ratio || 1)) * devicePixelRatio;
-    return shown > 1200 ? 1600 : 1200;
+  // Civitai's own cards use 800 on sharp displays, so the CDN almost always has it.
+  // It usually has to prepare larger sizes on the first request, and enlarges
+  // images that were smaller to begin with.
+  const readySize = 800;
+  // A Map, because an object would list the numbers first.
+  const imageSizes = new Map([
+    ['auto', 'Auto · best for this window'],
+    ['800', '800 px · fastest'],
+    ['1200', '1200 px'],
+    ['1600', '1600 px'],
+    ['original', 'Original file · largest'],
+  ]);
+  const validSize = (value) => (imageSizes.has(String(value)) ? String(value) : 'auto');
+  let imageSize = validSize(GM_getValue('image.size', 'auto'));
+  // The most the window can show, in real screen pixels.
+  function stagePixels() {
+    const closed = viewer.hidden;
+    viewer.hidden = false;
+    const size = [stage.clientWidth * devicePixelRatio, stage.clientHeight * devicePixelRatio];
+    viewer.hidden = closed;
+    return size;
   }
-  const sharp = ({ src, ratio }) =>
-    src.replace(/([/,])width=(\d+)(?=[,/])/i, (m, p, w) => {
-      const width = fitWidth(ratio);
-      return +w < width ? p + 'width=' + width : m;
-    });
+  function autoWidth(ratio) {
+    const [width, height] = stagePixels();
+    const shown = Math.min(width, height * (ratio || 1));
+    // Enlarging by a tenth is hard to see. Waiting for the next size is not.
+    return [readySize, 1200].find((size) => shown <= size * 1.1) || 1600;
+  }
   // The stored file can be 30 MB, so load it only on request.
   const fullImage = (src) =>
     /^image\.civitai\.(com|red)$/.test(new URL(src).hostname)
       ? src.replace(/\/[^/]*\bwidth=\d+[^/]*\//i, '/original=true/')
       : src;
+  // The width a CDN address asks for. The stored original beats them all.
+  const widthOf = (src) => +/[/,]width=(\d+)(?=[,/])/i.exec(src)?.[1] || Infinity;
+  // What to show after the thumbnail, best last.
+  function renditions({ src, ratio }) {
+    const have = widthOf(src);
+    if (have === Infinity) return [];
+    const at = (width) => src.replace(/([/,])width=\d+(?=[,/])/i, '$1width=' + width);
+    const original = imageSize === 'original';
+    const want = original ? 0 : imageSize === 'auto' ? autoWidth(ratio) : +imageSize;
+    const list = [];
+    if (have < readySize) list.push(at(readySize));
+    if (original) list.push(fullImage(src));
+    else if (want > Math.max(have, readySize)) list.push(at(want));
+    return list;
+  }
   function prime(src, priority = 'low') {
     let image = cache.get(src);
     if (image) cache.delete(src);
@@ -2264,7 +2296,7 @@
       image.src = src;
     }
     cache.set(src, image);
-    while (cache.size > 10) {
+    while (cache.size > 14) {
       const key = cache.keys().next().value,
         old = cache.get(key);
       cache.delete(key);
@@ -2404,35 +2436,47 @@
     }
     const back = trail[trailIndex(-1)] || neighbor(list, place(t.id), -1);
     const [next, ...rest] = ahead;
-    for (const card of [next, back, ...rest]) {
-      if (card && !card.video) prime(sharp(card));
-      else if (/^https:/i.test(card?.poster || '')) prime(card.poster);
+    // The ready-made size first for all of them, then the final size for the nearest.
+    const queue = [next, back, ...rest].filter(Boolean);
+    for (const card of queue) {
+      if (!card.video) {
+        const [first] = renditions(card);
+        if (first && first !== fullImage(card.src)) prime(first);
+      } else if (/^https:/i.test(card.poster || '')) prime(card.poster);
     }
+    for (const card of ahead.slice(0, imageSize === 'original' ? 1 : 3))
+      if (!card.video) for (const src of renditions(card).slice(-1)) prime(src);
     // Decode ahead too, so the next step only has to paint.
     if (next && !next.video)
-      prime(sharp(next))
-        .decode()
-        .catch(() => {});
+      for (const src of renditions(next))
+        prime(src)
+          .decode()
+          .catch(() => {});
     // One video at a time. They are far larger than images.
     warmVideo(next?.video ? next : null);
   }
+  // Width of the image on screen, so a late small one cannot replace a larger one.
+  let shownWidth = 0;
   function mountImage(image, t) {
     image.alt = 'Image ' + t.id;
     image.className = 'zoom';
     image.onclick = () => {
-      if (!stage.classList.toggle('expanded') || fullImage(t.src) === image.src) return;
-      const full = prime(fullImage(t.src), 'high');
-      showWhenReady(full, t, () => stage.classList.contains('expanded'));
+      if (stage.classList.toggle('expanded') && fullImage(t.src) !== image.src)
+        showWhenReady(fullImage(t.src), t, true);
     };
     return image;
   }
-  function showWhenReady(image, t, wanted = () => true) {
+  function showWhenReady(src, t, zoom = false) {
+    if (widthOf(src) <= shownWidth) return;
+    const image = prime(src, 'high');
     image
       .decode()
       .then(() => {
         const shown = stage.querySelector('img');
-        if (current === t && image.naturalWidth && shown && shown !== image && wanted())
-          shown.replaceWith(mountImage(image, t));
+        if (current !== t || !shown || widthOf(src) <= shownWidth || !image.naturalWidth) return;
+        if (zoom && !stage.classList.contains('expanded')) return;
+        shownWidth = widthOf(src);
+        if (shown !== image) shown.replaceWith(mountImage(image, t));
       })
       .catch(() => {
         /* Keep the image already on screen. */
@@ -2463,18 +2507,19 @@
       media.volume = sound.volume;
       media.onvolumechange = () => saveSound(media);
     } else {
-      // Go straight to the sharp image when it is ready. Otherwise hold the
-      // thumbnail until it is.
-      const large = sharp(t) !== t.src && prime(sharp(t), 'high');
-      const ready = large && large.complete && large.naturalWidth;
-      media = mountImage(ready ? large : document.createElement('img'), t);
-      if (!ready) {
+      // Start with the best image already loaded and improve on it from there.
+      const list = renditions(t);
+      const best = list.findLast((src) => cache.get(src)?.complete && cache.get(src).naturalWidth);
+      shownWidth = widthOf(best || t.src);
+      if (best) media = mountImage(prime(best), t);
+      else {
+        media = mountImage(document.createElement('img'), t);
         media.onerror = () => {
           if (current === t) flash('Preview unavailable. Use Open ↗ for the image page.');
         };
         media.src = t.src;
-        if (large) showWhenReady(large, t, () => media.isConnected);
       }
+      for (const src of list) showWhenReady(src, t);
     }
     stage.append(media);
     if (t.video) playVideo(media);
@@ -3301,6 +3346,7 @@
         publishSkip(key);
       }
     }
+    imageSize = validSize(GM_getValue('image.size', 'auto'));
     const saved = GM_getValue(pxSetting, '');
     const enabled = saved && GM_getValue('parallax.enabled', true);
     if (saved !== pxSaved || !!enabled !== !!pxBaseUrl) applyParallax(saved, !!enabled, false);
@@ -3417,10 +3463,10 @@
       h2{font-size:19px;margin:0;letter-spacing:-.02em}
       h3{font-size:15px;margin:0 0 5px}
       .space{flex:1;min-width:0}
-      button,input{font:inherit;color:inherit;border-radius:8px;padding:7px 12px;background:#262d37;border:1px solid #434c5a}
+      button,input,select{font:inherit;color:inherit;border-radius:8px;padding:7px 12px;background:#262d37;border:1px solid #434c5a}
       button{cursor:pointer;font-weight:550;font-size:13px}
       button:hover{background:#333f4c}button:disabled{opacity:.45;cursor:default}
-      button:focus-visible,input:focus-visible{outline:2px solid #8ae3d0;outline-offset:3px}
+      button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #8ae3d0;outline-offset:3px}
       nav{padding:0 22px;gap:22px;border-bottom:1px solid #353c46}
       nav button,.x{background:transparent;border:none;padding:9px 0;color:#a8b3c3;border-radius:0}
       nav button{border-bottom:2px solid transparent}
@@ -3439,6 +3485,7 @@
       [role=switch][aria-checked=true]{color:#93e6d3}
       [role=switch][aria-checked=true] i{background:#70d6bd}
       [role=switch][aria-checked=true] i:before{transform:translateX(16px);background:#112b28}
+      .row+h3{margin-top:14px;padding-top:18px;border-top:1px solid #303741}#size{font-size:13px;cursor:pointer}
       .bottom{padding:14px 22px;border-top:1px solid #353c46;justify-content:flex-end}
       #version{font-size:12px;font-weight:550;font-variant-numeric:tabular-nums;color:#c5ceda;white-space:nowrap;margin-right:6px}
       .primary{background:#84dec9;color:#102d28;border-color:transparent}
@@ -3459,6 +3506,8 @@
       <article id="browse">
         <h3>Skip when finding new images</h3>
         <p class="note">← Back and → Forward replay your path. These filters apply only when you move past the last image in that path. Any enabled filter can skip an image.</p>
+        <h3 id="sizeTitle">Image size</h3>
+        <div class="row"><div class="space"><p id="sizeNote"></p></div><select id="size" aria-labelledby="sizeTitle" aria-describedby="sizeNote"></select></div>
       </article>
       <article id="history">
         <h3>Viewing history</h3>
@@ -3504,8 +3553,35 @@
     }
     const switches = Object.keys(skip).map((key) => {
       const set = switchRow(get('#browse'), skipLabels[key], skipDescriptions[key], () => toggleSkip(key));
+      get('#sizeTitle').before(get('#browse').lastChild);
       return () => set(skip[key]);
     });
+    const size = get('#size');
+    for (const [value, label] of imageSizes) {
+      const option = add(size, 'option', '', label);
+      option.value = value;
+    }
+    size.onchange = (e) => {
+      if (!e.isTrusted) return;
+      imageSize = validSize(size.value);
+      GM_setValue('image.size', imageSize);
+      showSize();
+      // Improve the open image straight away. A smaller choice starts with the next one.
+      if (current && !current.video)
+        for (const src of renditions(current)) showWhenReady(src, current);
+    };
+    function showSize() {
+      size.value = imageSize;
+      const [width, height] = stagePixels().map((n) => Math.round(n).toLocaleString());
+      get('#sizeNote').textContent = {
+        auto:
+          `This window can show ${width} × ${height} screen pixels, so Auto loads ${autoWidth(2 / 3)} px for tall images, ` +
+          `${autoWidth(1)} px for square and ${autoWidth(1.5)} px for wide.`,
+        800: 'Civitai nearly always has this size ready. It is sharp for tall images on most screens.',
+        original: 'Exact files, often 2–8 MB and sometimes over 30 MB. Only one is loaded ahead.',
+      }[imageSize] || 'Shows the 800 px version first. Civitai often needs a second to prepare larger sizes.';
+    }
+
     const field = get('#endpoint');
     field.value = pxSaved || 'http://127.0.0.1:22911';
     const report = (msg, bad = false) => {
@@ -3550,6 +3626,7 @@
     );
     settingsRefresh = () => {
       switches.forEach((sync) => sync());
+      showSize();
       setServer(pxBaseUrl);
       get('#forget').disabled = !pxSaved;
       if (pxPaused)
