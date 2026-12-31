@@ -422,6 +422,93 @@ def post_images(browser, domain):
     finish(p)
 
 
+def parallax_offline(browser, domain):
+    """A server that does not answer gets another chance. Only a wrong address turns lookups off."""
+    seed = """marks['parallax.origin']='http://px.test:1';window.down='none';window.asked=0;window.uploads=0;
+      window.GM_xmlhttpRequest=o=>{
+        const image=o.url.includes('image.civitai.com');let stopped=false;
+        Promise.resolve().then(()=>{
+          if(stopped)return;
+          if(image)return o.onload({status:200,response:Uint8Array.from([255,216,255,+/id\\/(\\d+)/.exec(o.url)[1]]).buffer});
+          if(!o.url.endsWith('/features/lookup')){uploads++;return o.onerror()}
+          asked++;
+          const how=down==='once'?(down='none','timeout'):down;
+          if(how==='timeout')return o.ontimeout();
+          if(how!=='none')return o.onload({status:+how,response:new ArrayBuffer(0)});
+          const sha=JSON.parse(o.data).sha256[0],m={status:sending?'missing':'ready',tags:[{tag:'moon',score:.9}]};
+          o.onload({status:200,response:new TextEncoder().encode(JSON.stringify({results:[{sha256:sha,models:{'pixai-v1':m}}]})).buffer});
+        });
+        return {abort(){stopped=true;o.onabort()}};
+      };window.sending=false;"""
+    p = browser.new_page(viewport={"width": 1100, "height": 730})
+    p.errors = []
+    p.on("pageerror", lambda e: p.errors.append(str(e)))
+    p.clock.install()
+    p.route("**/*", lambda r: r.fulfill(content_type="text/html", body=VIRTUAL.replace("TOTAL", "60"))
+            if r.request.resource_type == "document" else r.fulfill(content_type="image/svg+xml", body=SVG))
+    p.add_init_script(STUBS + seed)
+    p.goto(f"https://civitai.{domain}/images")
+    p.evaluate(SCRIPT)
+    p.wait_for_function("!!document.querySelector('[data-cq-tile]')")
+    button = p.locator('#civitai-quickview [data-k="p"]')
+    asked = lambda: p.evaluate("asked")
+
+    def step(text, key="j"):
+        p.keyboard.press(key)
+        for _ in range(8):  # the lookup, a second's wait, the retry
+            p.clock.run_for(300)
+            p.wait_for_timeout(15)
+        expect(button).to_have_text(text)
+
+    # One missed answer goes unnoticed.
+    p.evaluate("down='once'")
+    p.locator("a").first.hover()
+    step("P · Tags", "Space")
+    assert asked() == 2
+    # Three images in a row: two say so, then lookups rest instead of asking for each image.
+    for how in ("timeout", "502"):
+        p.evaluate("h=>down=h", how)
+        step("P · Retry")
+    step("P · Offline")
+    before = asked()
+    assert before == 8
+    step("P · Offline")
+    step("P · Offline")
+    assert asked() == before
+    assert p.evaluate("marks['parallax.enabled']!==false && !marks['parallax.paused']")
+    # Still down after a minute, then back two minutes later, with no key pressed.
+    p.clock.run_for(61000)
+    p.wait_for_timeout(50)
+    p.clock.run_for(1500)
+    p.wait_for_function("n=>asked===n", arg=before + 2)
+    expect(button).to_have_text("P · Offline")
+    p.evaluate("down='none'")
+    p.clock.run_for(121000)
+    p.wait_for_timeout(50)
+    expect(button).to_have_text("P · Tags")
+    step("P · Tags")
+    # P while offline looks again at once, and does not agree to send the image.
+    p.evaluate("down='500'")
+    for text in ("P · Retry", "P · Retry", "P · Offline"):
+        step(text)
+    p.evaluate("down='none';sending=true")
+    step("P · Analyze", "p")
+    assert p.evaluate("uploads") == 0
+    p.evaluate("sending=false")
+    # So does a new network connection.
+    p.evaluate("down='timeout'")
+    for text in ("P · Retry", "P · Retry", "P · Offline"):
+        step(text)
+    p.evaluate("down='none';dispatchEvent(new Event('online'))")
+    p.clock.run_for(400)
+    expect(button).to_have_text("P · Tags")
+    # A wrong address still turns lookups off at once.
+    p.evaluate("down='404'")
+    step("P · Paused")
+    assert p.evaluate("marks['parallax.enabled']===false && marks['parallax.paused']")
+    finish(p)
+
+
 def front(browser, domain):
     """The front page is one gallery, across blocks that hold no images."""
     block = lambda ids: '<section class="x_queries" style="display:flex;gap:30px">' + "".join(tile(i, "feed") for i in ids) + "</section>"
@@ -544,6 +631,7 @@ def run(browser, domain):
     card_thumb(browser, domain)
     public_rating(browser, domain)
     post_images(browser, domain)
+    parallax_offline(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 

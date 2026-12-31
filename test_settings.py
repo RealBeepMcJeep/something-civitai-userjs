@@ -27,6 +27,7 @@ def run(browser, domain):
         sent.push(o.url);
         const timer=setTimeout(()=>{
           if(o.url.includes('image.civitai.com'))o.onload({status:200,response:Uint8Array.from([255,216,255,42]).buffer});
+          else if(o.url.startsWith('http://127.0.0.1:22222/v1/'))o.onload({status:404});
           else if(o.url==='http://127.0.0.1:22222/health')o.onload({status:503});
           else if(o.url==='https://parallax.example.org/health')o.onload({status:200,response:new TextEncoder().encode('<html>').buffer});
           else if(o.url==='https://parallax.example.org/api/feature/health')o.onload({status:200,response:new TextEncoder().encode(

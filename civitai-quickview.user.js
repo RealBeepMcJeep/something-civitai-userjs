@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.13.0
+// @version      1.13.1
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -1808,6 +1808,24 @@
     pxPaused = !!GM_getValue('parallax.paused', false),
     pxActive,
     pxTimer;
+  // A server that does not answer may be restarting, asleep or on another network. After a few
+  // images in a row, leave it alone for a while and then try again. Nothing is saved.
+  let pxFails = 0,
+    pxRestUntil = 0;
+  const pxResting = () => Date.now() < pxRestUntil;
+  function pxUnanswered() {
+    if (++pxFails < 3) return;
+    const minutes = Math.min(5, 2 ** (pxFails - 3));
+    pxRestUntil = Date.now() + minutes * 60000;
+    if (pxFails === 3 && current)
+      flash('Parallax is not answering. Quickview will try again in a minute, or press P.');
+  }
+  // Back on a network, perhaps the one with the server.
+  window.addEventListener('online', () => {
+    if (!pxResting()) return;
+    pxRestUntil = 0;
+    if (current) showParallax(current);
+  });
   function checkedBaseUrl(input) {
     const url = new URL(input.trim());
     if (!/^https?:$/.test(url.protocol) || url.username || url.password || /[?#]/.test(url.href))
@@ -1822,6 +1840,7 @@
     pxSaved = address;
     pxBaseUrl = enabled ? address : '';
     pxPaused = paused;
+    pxFails = pxRestUntil = 0;
     if (persist) {
       GM_setValue(pxSetting, address);
       GM_setValue('parallax.enabled', !!pxBaseUrl);
@@ -1832,7 +1851,7 @@
   }
   function pauseServer() {
     applyParallax(pxSaved, false, true, true);
-    if (current) flash('Parallax paused after a server error. Press P to fix the address.');
+    if (current) flash('Parallax paused. The address did not accept the lookup. Press P to check it.');
   }
 
   function pxSource(t) {
@@ -1878,10 +1897,13 @@
       const fail = () =>
         done(
           reject,
-          Error(
-            isImage
-              ? 'Original image unavailable'
-              : 'Cannot reach Parallax. Check the server and Violentmonkey permissions.',
+          Object.assign(
+            Error(
+              isImage
+                ? 'Original image unavailable'
+                : 'Cannot reach Parallax. Check the server and Violentmonkey permissions.',
+            ),
+            { unanswered: !isImage },
           ),
         );
       const limit = isImage ? pxMax : 2 * pxPart;
@@ -1919,12 +1941,23 @@
     const headers = { ...extra };
     if (body !== undefined) headers['Content-Type'] = type;
     const data = type === 'application/json' ? JSON.stringify(body) : body;
+    // Asking twice is safe for lookups, but an upload may have arrived.
+    let again = method === 'GET' || path === 'features/lookup';
+    async function askAgain() {
+      again = false;
+      pxStatus(job, 'No answer · retrying…');
+      await sleep(1000);
+    }
     for (let attempt = 0; ; attempt++) {
       let r;
       try {
         r = await pxRequest(job, job.baseUrl + '/v1/' + path, method, headers, data);
       } catch (error) {
-        job.serverError = true;
+        if (error.unanswered && again && !job.cancel.signal.aborted) {
+          await askAgain();
+          continue;
+        }
+        job.serverError = !error.unanswered;
         throw error;
       }
       let json;
@@ -1950,13 +1983,19 @@
           continue;
         }
       }
-      if (path === 'features/lookup' || [401, 403, 404].includes(r.status) || r.status >= 500)
+      const unanswered = r.status === 429 || r.status >= 500;
+      if (unanswered && again && ![429, 503].includes(r.status)) {
+        await askAgain();
+        continue;
+      }
+      if (!unanswered && (path === 'features/lookup' || [401, 403, 404].includes(r.status)))
         job.serverError = true;
       const reason = String(json?.error?.code || '')
         .replace(/[^a-z0-9_-]/gi, '')
         .slice(0, 50);
       throw Object.assign(Error('Parallax HTTP ' + r.status + (reason ? ' · ' + reason : '')), {
         status: r.status,
+        unanswered,
       });
     }
   }
@@ -2081,6 +2120,7 @@
     )
       throw Error('Unexpected tagger response');
     job.serverError = false;
+    pxFails = pxRestUntil = 0;
     job.models = result.models;
     return {
       pending: offered.some((m) => m.status === 'pending'),
@@ -2185,7 +2225,11 @@
             : job.status === 'Reading original…'
               ? 'P · Hashing…'
               : 'P · ' + job.status;
-    pxButton.title = job.missing ? 'Send original to Parallax for tagging (P)' : job.status;
+    pxButton.title = job.missing
+      ? 'Send original to Parallax for tagging (P)'
+      : job.status === 'Offline'
+        ? 'Parallax is not answering. Quickview tries again by itself. Press P to try now.'
+        : job.status;
     const show =
       !job.collapsed &&
       (ready ||
@@ -2256,6 +2300,12 @@
     job.status = message;
     drawParallax(job);
   }
+  function pxOffline(job) {
+    pxStatus(job, 'Offline');
+    if (job !== pxActive) return;
+    clearTimeout(pxTimer);
+    pxTimer = setTimeout(() => startParallax(job), pxRestUntil - Date.now() + 50);
+  }
   function startParallax(job, send = false, refresh = false) {
     if (job !== pxActive) return;
     job.collapsed = false;
@@ -2278,6 +2328,8 @@
       .catch((error) => {
         if (job.cancel.signal.aborted) return;
         if (job.serverError) return pauseServer();
+        if (error.unanswered) pxUnanswered();
+        if (pxResting() && !job.requested) return pxOffline(job);
         job.error = error.message || 'Parallax failed';
         pxStatus(job, 'Retry');
       })
@@ -2328,6 +2380,7 @@
       drawParallax(job);
       return;
     }
+    if (pxResting()) return pxOffline(job);
     pxTimer = setTimeout(() => startParallax(job), pxHashes.has(job.key) ? 0 : 160);
   }
   function parallaxKey(t) {
@@ -2338,7 +2391,8 @@
     if (!pxSource(t)) return flash('Parallax needs a supported Civitai still image.');
     if (!current) open(t);
     if (!pxActive || current !== t) return;
-    startParallax(pxActive, true);
+    // While offline, P only tries the lookup again. It does not agree to an upload.
+    startParallax(pxActive, pxActive.status !== 'Offline');
   }
 
   // Leave the native collection chooser in charge of destination and confirmation.
@@ -3866,7 +3920,7 @@
       setServer(pxBaseUrl);
       get('#forget').disabled = !pxSaved;
       if (pxPaused)
-        report('Paused after a server error. Check the address, test it, then save to resume.', true);
+        report('Paused because the address did not accept a lookup. Check it, test it, then save to resume.', true);
     };
     settingsRefresh();
     field.oninput = () => {
