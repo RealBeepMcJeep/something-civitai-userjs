@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.12.0
+// @version      1.12.1
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -166,18 +166,17 @@
   css.textContent =
     '[data-cq-hidden]>*{visibility:hidden!important;pointer-events:none!important}[data-cq-hidden]::after{content:"Hidden · H to restore";position:absolute;inset:0;display:grid;place-items:center;background:#181d27;color:#a7b3c9;font:14px system-ui;pointer-events:none}[data-cq-star]{outline:3px solid #e6b54d!important;outline-offset:-3px}';
   css.textContent += `
-    [data-cq-tile] > button[data-cq-down] {
-      position:absolute; z-index:12; top:46%; left:10px; transform:translateY(-50%);
-      border:1px solid #ffffff55; border-radius:9px; box-shadow:0 2px 6px #0004;
-      background:#151922eb; color:white; padding:6px 8px; cursor:pointer;
-      font:16px/1.2 system-ui; opacity:0; pointer-events:none;
+    /* One more button in Civitai's own reaction row, in the same size and style. */
+    button[data-cq-down] {
+      order:1; flex:none; display:inline-flex; align-items:center; height:22px; margin:0; padding:0 3px 0 2px;
+      border:0; border-radius:2px; background:none; cursor:pointer; font:14.4px/1 system-ui,sans-serif;
     }
-    [data-cq-tile]:hover > button[data-cq-down],
-    [data-cq-tile] > button[data-cq-down]:focus-visible,
-    [data-cq-tile] > button[data-cq-down][aria-pressed=true] {opacity:1;pointer-events:auto}
-    [data-cq-tile] > button[data-cq-down][aria-pressed=true] {background:#652f32f5;border-color:#ff968a}
-    [data-cq-tile] > button[data-cq-down]:hover {outline:2px solid #fff}
-    [data-cq-tile][data-masonry-item] > button[data-cq-down] {left:calc(10px + var(--cq-inset,0px))}
+    button[data-cq-down]:hover {background:#69696966}
+    button[data-cq-down]:focus-visible {outline:2px solid #4dabf7}
+    button[data-cq-down][aria-pressed=true] {background:#228be659;box-shadow:inset 0 0 0 1px #4dabf7}
+    /* Keep it after the reactions, but before empty placeholders and the Buzz tip. */
+    :has(> button[data-cq-down]) > .invisible {order:2}
+    :has(> button[data-cq-down]) > :not([aria-label*="reaction" i],[data-cq-down]) {order:3}
   `;
   document.head.append(css);
   let current,
@@ -645,6 +644,9 @@
     root.toggleAttribute('data-cq-hidden', hidden.has(id));
     root.toggleAttribute('data-cq-star', stars.has(id));
   }
+  // The row that holds a card's reactions, or its single summary button.
+  const REACTION = '[aria-label*="reaction" i]';
+  const reactionRow = (root) => root.querySelector(REACTION)?.parentElement;
   // One control per mounted card. The handle is bound to the exact link and ID.
   // A recycled tile cannot transfer a pending click to its next occupant.
   const tiles = new Map();
@@ -667,7 +669,7 @@
         }
         annotate(root, id);
         let entry = tiles.get(root);
-        if (entry?.id !== id || entry.link !== a || entry.button.parentNode !== root) {
+        if (entry?.id !== id || entry.link !== a) {
           untrack(entry);
           entry?.button.remove();
           const button = document.createElement('button');
@@ -677,9 +679,6 @@
           button.title = dislikeTitle;
           button.textContent = '👎';
           root.setAttribute('data-cq-tile', '');
-          if (root.hasAttribute('data-masonry-item')) {
-            button.style.setProperty('--cq-inset', getComputedStyle(root).paddingLeft);
-          }
           button.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -687,10 +686,13 @@
             const t = item(a);
             if (t?.id === id && t.root === root) run('5', t);
           });
-          root.append(button);
           entry = { button, link: a, id };
           tiles.set(root, entry);
         }
+        // Civitai can draw this row late or replace it. Cards without one get no button.
+        const row = reactionRow(root);
+        if (!row) entry.button.remove();
+        else if (entry.button.parentNode !== row) row.append(entry.button);
         if (hidden.has(id)) untrack(entry);
         else track(entry);
         entry.button.setAttribute('aria-pressed', String(dislikes.has(id)));
@@ -740,8 +742,8 @@
               e.nodeType === 1 &&
               (e.matches(LINK) ||
                 e.querySelector(LINK) ||
-                e.matches('[data-cq-tile],img,video') ||
-                e.querySelector('[data-cq-tile]')),
+                e.matches('[data-cq-tile],img,video,' + REACTION) ||
+                e.querySelector('[data-cq-tile],' + REACTION)),
           ),
       )
     )
@@ -1036,16 +1038,18 @@
         '). ' +
         (viewerAccount()
           ? 'This gallery loaded with a signed-in account.'
-          : 'Quickview could not confirm your session on ' + location.hostname + '.')
+          : 'This page does not say whether you are signed in to ' + location.hostname + '.')
       );
     }
     return prefix + (status ? source + ' returned HTTP ' + status + '. ' : '') + 'Press Enter to retry.';
   }
   // Only ask the current site's public API for this exact image. It can
   // return either an ordinary metadata object or {id, meta: {...}}.
-  async function publicDetails(id, image, signal) {
+  async function publicDetails(id, signal) {
     const params = new URLSearchParams({ imageId: String(id), withMeta: 'true', limit: '1' });
-    if ([1, 2, 4, 8, 16].includes(image?.nsfwLevel)) params.set('browsingLevel', String(image.nsfwLevel));
+    // Without a level the API returns only PG images. This one is already in the user's
+    // gallery, so ask for every rating.
+    params.set('browsingLevel', '31');
     const response = await request('/api/v1/images?' + params, signal);
     const result = await response.json();
     const item = result?.items?.find((row) => numericId(row?.id) === id);
@@ -1067,6 +1071,18 @@
     d.publicSource = true;
     return d;
   }
+  // Civitai can refuse its private endpoint and point scripts to the public API. Do as it says
+  // for the rest of this tab.
+  let privateRefused = false;
+  async function privateDetails(id, signal) {
+    if (privateRefused) throw Object.assign(Error('Refused earlier'), { status: 401 });
+    try {
+      return await query('image.getGenerationData', { id }, signal);
+    } catch (error) {
+      if (error.status === 401) privateRefused = true;
+      throw error;
+    }
+  }
   async function retrieve(id, signal, preview) {
     let page = {},
       pageDenied;
@@ -1087,7 +1103,7 @@
       if (pageDenied) throw pageDenied;
       const raw = gated
         ? null
-        : (page.generation ?? (await query('image.getGenerationData', { id }, signal)));
+        : (page.generation ?? (await privateDetails(id, signal)));
       d = selectGeneration(raw);
       if (gated)
         d.notice = viewerAccount()
@@ -1106,7 +1122,7 @@
         !image?.restricted
       ) {
         try {
-          const fallback = await publicDetails(id, image, signal);
+          const fallback = await publicDetails(id, signal);
           if (fallback) d = fallback;
           else d.notice += ' No shared metadata was returned by the public API.';
         } catch (apiError) {

@@ -247,6 +247,78 @@ def size_setting(browser, domain):
     finish(p)
 
 
+def card_thumb(browser, domain):
+    """The local dislike is one more button in the site's own reaction row."""
+    names = ("Like", "Heart", "Laugh", "Cry")
+    badge = lambda n, extra="": f'<button class="{extra}" aria-label="{n} reaction">{n} 2</button>'
+    row = '<div class="row"><button aria-label="Add reaction">+</button>' + "".join(
+        badge(n, "invisible" if n == "Cry" else "") for n in names) + '<div class="tip">250</div></div>'
+    summary = '<div class="row"><button aria-label="5 reactions: 3 Like, 2 Heart">5</button></div>'
+    card = lambda i, end: (f'<article id="c{i}" data-images-card="true"><a href="/images/{i}">'
+        f'<img src="https://image.civitai.com/id/{i}/width=450/i.jpg" width="300" height="300"></a>{end}</article>')
+    markup = ("<!doctype html><style>main{display:flex;gap:9px}article{position:relative;width:300px}a{display:block}"
+        ".row{display:flex;gap:4px}.invisible{visibility:hidden}</style><main class='x_queries'>"
+        + card(1, row) + card(2, summary) + card(3, "") + "</main>")
+    p = load(browser, domain, markup)
+    thumb = p.locator("#c1 .row > [data-cq-down]")
+    box = lambda s: p.locator(s).bounding_box()
+    right = lambda b: b["x"] + b["width"]
+    expect(thumb).to_be_visible()
+    expect(p.locator("[data-cq-down]")).to_have_count(2)
+    expect(p.locator("#c2 .row > [data-cq-down]")).to_be_visible()
+
+    def in_place(last):
+        b = thumb.bounding_box()
+        assert right(box(f'#c1 [aria-label="{last} reaction"]')) <= b["x"], b
+        assert right(b) <= box("#c1 .tip")["x"], b
+        assert b["y"] >= box("#c1 img")["y"] + 300, b  # never over the picture
+
+    in_place("Laugh")
+    # The site shows another reaction without replacing the row.
+    p.evaluate("document.querySelector('#c1 .invisible').classList.remove('invisible')")
+    in_place("Cry")
+    thumb.click()
+    expect(thumb).to_have_attribute("aria-pressed", "true")
+    assert p.evaluate("marks.dislikes") == ["1"]
+    expect(p.locator("#civitai-quickview section")).to_be_hidden()
+    # A row that is drawn again, or for the first time, gets the button with its state.
+    p.evaluate("r=>{document.querySelector('#c1 .row').remove();for(const c of ['#c1','#c3'])document.querySelector(c).insertAdjacentHTML('beforeend',r)}", row)
+    expect(thumb).to_have_attribute("aria-pressed", "true")
+    expect(p.locator("#c3 .row > [data-cq-down]")).to_have_attribute("aria-pressed", "false")
+    expect(p.locator("[data-cq-down]")).to_have_count(3)
+    # No row, no button. The key still works.
+    p.evaluate("document.querySelector('#c3 .row').remove()")
+    p.locator("#c3 img").hover()
+    p.keyboard.press("5")
+    assert p.evaluate("marks.dislikes") == ["1", "3"]
+    expect(p.locator("[data-cq-down]")).to_have_count(2)
+    finish(p)
+
+
+def public_rating(browser, domain):
+    """Details load from the public API when the image page says nothing about the image."""
+    stub = """window.calls=[];window.fetch=async url=>{
+      const u=new URL(url);
+      if(u.pathname.startsWith('/images/'))return new Response('<html></html>');
+      calls.push(u.pathname.split('/').pop());
+      if(u.pathname.endsWith('getGenerationData'))return new Response('{}',{status:401});
+      // Like the real API: no level means PG only, and this image is PG-13.
+      const id=+u.searchParams.get('imageId'),shown=u.searchParams.get('browsingLevel')==='31';
+      return Response.json({items:shown?[{id,meta:{id,meta:{prompt:'Knight '+id}}}]:[]});
+    };"""
+    p = load(browser, domain, VIRTUAL.replace("TOTAL", "40"), stub)
+    info = p.locator("#civitai-quickview aside")
+    p.locator("a").first.click()
+    expect(info).to_be_hidden()
+    p.keyboard.press("i")
+    expect(info).to_contain_text("Knight 1")
+    p.keyboard.press("j")
+    expect(info).to_contain_text("Knight 2")
+    # After one refusal, only the public API is asked.
+    assert p.evaluate("calls") == ["image.getGenerationData", "images", "images"]
+    finish(p)
+
+
 def front(browser, domain):
     """The front page is one gallery, across blocks that hold no images."""
     block = lambda ids: '<section class="x_queries" style="display:flex;gap:30px">' + "".join(tile(i, "feed") for i in ids) + "</section>"
@@ -366,6 +438,8 @@ def run(browser, domain):
     bar(browser, domain)
     sizes(browser, domain)
     size_setting(browser, domain)
+    card_thumb(browser, domain)
+    public_rating(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 
