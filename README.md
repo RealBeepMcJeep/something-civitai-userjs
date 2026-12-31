@@ -101,7 +101,7 @@ Quickview remembers card positions for the current page as you scroll. It counts
 | Skip seen thumbnails | Were at least half visible in the grid for 750 ms, even if never opened |
 | Skip images I reacted to | Show your Like, Heart, Laugh or Cry on the card, or have your local 👎 |
 
-Next keeps searching while the feed supplies new cards and shows how far it has reached. If it stops without a match, it returns to the current image, and the next press continues from where the search ended. Esc or another command stops a long search.
+Next keeps searching while the feed supplies new cards. During a long skip the position badge turns amber and counts up (**⏩ Image 640**), the footer says whether it is fast-forwarding or waiting for Civitai, and the total skipped appears on arrival. If it stops without a match, it returns to the current image, and the next press continues from where the search ended. **Esc** stops a search and keeps the viewer open.
 
 Any enabled rule can skip an image. All start off. To review images you have never opened, leave **Skip seen thumbnails** off. Otherwise even the grid you just viewed can count. The switches leave the grid intact and you can still click individual tiles. Native reactions depend on what the signed-in site shows on each card.
 
@@ -136,7 +136,8 @@ The script stores the image ID in Violentmonkey. It sends no dislike request to 
 ## How it works
 
 - Quickview reads the image links mounted by Civitai. It follows the current filters and orders the masonry grid by screen position, top to bottom and left to right. The model showcase and the community gallery have separate navigation. Model carousels can expose just a few slides at a time.
-- The viewer displays the existing preview while loading a larger rendition. It warms up to two images ahead and one behind, with a six-entry in-memory cache. Preloading skips video and respects the browser’s data saver signal. Blurred and unavailable media stay with Civitai.
+- The viewer displays the existing preview while loading a larger rendition. It warms up to two images ahead and one behind, with a six-entry in-memory cache. Preloading respects the browser’s data saver signal. Blurred and unavailable media stay with Civitai.
+- Videos play the original file, the same one Civitai’s image page uses, with the card’s poster shown while it loads and the card’s small preview as a fallback. The next video is buffered ahead, one at a time. Videos start muted. Unmute or change the volume once and later videos keep that setting. Zoom and Parallax tags work on still images only.
 - Each native reaction key (1–4) targets the hovered card or the exact card in the viewer. Quickview looks up the named native reaction and expands the row when necessary. It never chooses by position or sends its own reaction request. You can move to the next image straight away and the reaction still goes to the one you pressed it on. If that card is unloaded or reused during expansion, Quickview cancels the action and says so.
 - Button colors and messages reflect Civitai’s displayed state. Civitai can roll back a change if the server rejects it. Wait for a pending reaction to finish before toggling it again.
 - C closes the viewer at the selected card and opens the native menu. If the menu text changes, select the collection action manually. No destination is chosen automatically.

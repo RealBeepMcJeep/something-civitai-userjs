@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.9.1
+// @version      1.10.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -92,6 +92,8 @@
     section>header{align-content:center;padding-block:4px;overflow:auto;scrollbar-width:thin}
     section>header button{white-space:nowrap}
     section>footer{position:relative;gap:3px;padding:5px 8px;flex-wrap:nowrap}
+    #position.seeking{color:#ffe2a3;background:#4a3510;border-color:#a87b27}
+    output.seeking,section>footer output.seeking{color:#ffe2a3;font-variant-numeric:tabular-nums;font-weight:600}
     #actions{display:flex;align-items:center;justify-content:center;gap:8px;max-width:100%;margin-bottom:2px}
     #react{flex-wrap:nowrap}
     #actions .prev,#actions .next{font-size:23px;line-height:1;width:38px;height:38px;padding:0;color:#d3dfe9}
@@ -167,6 +169,8 @@
   const flash = (msg) => {
     const out = $('output');
     (current ? $('section>footer') : ui).append(out);
+    out.classList.remove('seeking');
+    out.setAttribute('aria-live', 'polite');
     out.textContent = msg;
     out.hidden = false;
     clearTimeout(flashTimer);
@@ -476,7 +480,8 @@
       if (filter.includes('blur(')) return null;
     }
     const group = galleryOf(root);
-    return { id, link, root, group, src, video: media.tagName === 'VIDEO', href: link.href };
+    const video = media.tagName === 'VIDEO';
+    return { id, link, root, group, src, video, poster: video ? media.poster : '', href: link.href };
   }
   function here(node) {
     if (!node?.closest || node.closest(modal)) return null;
@@ -2189,6 +2194,66 @@
     return image;
   }
 
+  // Cards play a 450px preview. Ask for the file Civitai's own image page plays:
+  // it is served at once, while a new intermediate width can take seconds to encode.
+  function fullVideo(src) {
+    const url = new URL(src);
+    const parts = url.pathname.split('/');
+    if (!/^image\.civitai\.(com|red)$/.test(url.hostname) || parts.length !== 5) return src;
+    parts[3] = 'transcode=true,original=true';
+    url.pathname = parts.join('/');
+    return url.href;
+  }
+  // Muted until the user says otherwise, then keep their choice for later videos.
+  const sound = { muted: true, volume: 0.5, ...GM_getValue('video.sound', {}) };
+  let warmed = null;
+  function createVideo(t) {
+    const v = document.createElement('video');
+    v.controls = v.loop = v.playsInline = true;
+    v.preload = 'auto';
+    if (/^https:/i.test(t.poster || '')) v.poster = t.poster;
+    v.muted = sound.muted;
+    v.volume = sound.volume;
+    v.src = fullVideo(t.src);
+    v.onerror = () => {
+      // Fall back to the card's preview before giving up.
+      if (v.src !== t.src) {
+        v.src = t.src;
+        if (current?.id === t.id) playVideo(v);
+      } else if (current?.id === t.id) flash('Video unavailable. Use Open ↗ for the image page.');
+    };
+    return { id: t.id, v };
+  }
+  function playVideo(v) {
+    v.play().catch((error) => {
+      // The browser may refuse sound. Play silently without changing the preference.
+      if (error.name !== 'NotAllowedError' || v.muted || !v.isConnected) return;
+      v.onvolumechange = null;
+      v.muted = true;
+      v.play().catch(() => {});
+      setTimeout(() => (v.onvolumechange = () => saveSound(v)), 100);
+    });
+  }
+  function saveSound(v) {
+    if (!v.isConnected || (v.muted === sound.muted && v.volume === sound.volume)) return;
+    sound.muted = v.muted;
+    sound.volume = v.volume;
+    GM_setValue('video.sound', { ...sound });
+  }
+  // Pausing alone leaves a removed video downloading until garbage collection.
+  function releaseVideo(v) {
+    if (!v) return;
+    v.onerror = v.onvolumechange = null;
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  }
+  function warmVideo(t) {
+    if (warmed?.id === t?.id) return;
+    releaseVideo(warmed?.v);
+    warmed = t ? createVideo(t) : null;
+  }
+
   // A viewer session has a two-way path. Keep URLs and offsets, never old
   // card DOM trees. Virtualized feeds may recycle every card behind us.
   let trail = [],
@@ -2200,8 +2265,8 @@
     cursor = -1;
   }
   function addStop(t, dir = 1) {
-    const { id, src, video, href } = t;
-    const entry = { id, src, video, href, position: positionOf(t), scroll: origin.el.scrollTop };
+    const { id, src, video, poster, href } = t;
+    const entry = { id, src, video, poster, href, position: positionOf(t), scroll: origin.el.scrollTop };
     if (dir < 0) trail.unshift(entry);
     else trail.push(entry);
     cursor = dir < 0 ? 0 : trail.length - 1;
@@ -2246,7 +2311,10 @@
     const second = trail[ahead] || (next && neighbor(list, position(next.id), 1));
     for (const card of [next, trail[prevIndex] || neighbor(list, position(t.id), -1), second]) {
       if (card && !card.video) prime(sharp(card.src));
+      else if (/^https:/i.test(card?.poster || '')) prime(card.poster);
     }
+    // One video at a time. They are far larger than images.
+    warmVideo(next?.video ? next : null);
   }
 
   function render(t) {
@@ -2259,31 +2327,30 @@
     record(t.id, 1);
     clearTimeout(previewTimer);
     stage.className = '';
-    stage.querySelector('video')?.pause();
+    releaseVideo(stage.querySelector('video'));
     stage.replaceChildren();
-    const position = trail[cursor].position;
-    $('#position').textContent = 'Image ' + position;
-    $('#position').title = position.startsWith('≥')
-      ? 'Minimum gallery position. Some earlier cards were never loaded in this tab.'
-      : 'Position in this gallery, including images skipped by Quickview';
+    showPosition();
     $('#id').textContent = '#' + t.id;
-    const media = document.createElement(t.video ? 'video' : 'img');
+    let media;
     if (t.video) {
-      media.controls = true;
-      media.loop = true;
-      media.muted = true;
-      media.playsInline = true;
-      media.autoplay = true;
+      if (warmed?.id !== t.id) warmVideo(t);
+      media = warmed.v;
+      warmed = null;
+      media.muted = sound.muted;
+      media.volume = sound.volume;
+      media.onvolumechange = () => saveSound(media);
     } else {
+      media = document.createElement('img');
       media.alt = 'Image ' + t.id;
       media.className = 'zoom';
       media.addEventListener('click', () => stage.classList.toggle('expanded'));
+      media.onerror = () => {
+        if (current === t) flash('Preview unavailable. Use Open ↗ for the image page.');
+      };
+      media.src = t.src;
     }
-    media.onerror = () => {
-      if (current === t) flash('Preview unavailable. Use Open ↗ for the image page.');
-    };
-    media.src = t.src;
     stage.append(media);
+    if (t.video) playVideo(media);
     if (!t.video && sharp(t.src) !== t.src) {
       const large = prime(sharp(t.src), 'high');
       large
@@ -2326,7 +2393,8 @@
     viewer.hidden = true;
     info.hidden = true;
     info.replaceChildren();
-    stage.querySelector('video')?.pause();
+    releaseVideo(stage.querySelector('video'));
+    warmVideo(null);
     stage.replaceChildren();
     $('output').hidden = true;
     cache.clear();
@@ -2347,6 +2415,36 @@
     if (offset < el.clientHeight * 0.24 || offset > el.clientHeight * 0.76)
       el.scrollBy({ top: offset - el.clientHeight / 2, behavior: 'instant' });
   }
+  function showPosition() {
+    const position = trail[cursor].position;
+    $('#position').classList.remove('seeking');
+    $('#position').setAttribute('aria-live', 'polite');
+    $('#position').textContent = 'Image ' + position;
+    $('#position').title = position.startsWith('≥')
+      ? 'Minimum gallery position. Some earlier cards were never loaded in this tab.'
+      : 'Position in this gallery, including images skipped by Quickview';
+  }
+  // Count up on screen while a search runs, so a long skip never looks frozen.
+  function showSeeking(position, waiting) {
+    flash(
+      '⏩ ' +
+        (waiting ? 'Waiting for more images' : 'Fast-forwarding past skipped images') +
+        ' · image ' +
+        position +
+        ' · Esc to stop',
+    );
+    const out = $('output');
+    out.classList.add('seeking');
+    // Many updates a second would flood a screen reader.
+    out.setAttribute('aria-live', 'off');
+    if (!current) return;
+    const badge = $('#position');
+    badge.setAttribute('aria-live', 'off');
+    badge.classList.add('seeking');
+    badge.textContent = '⏩ Image ' + position;
+  }
+  const rankOf = (t) => galleryPositions.get(t.group)?.ranks.get(t.id);
+
   // A search through skipped images. Give up only when the feed stops producing
   // new cards, or after a bounded distance. The next press picks up from there.
   const searchIdle = 26,
@@ -2405,13 +2503,16 @@
             center(next);
             trail[cursor].scroll = scroller.scrollTop;
           }
+          const skipped = rankOf(next) - rankOf(from) - 1;
+          if (steps && skipped > 0)
+            flash('⏩ Skipped ' + skipped.toLocaleString() + (skipped === 1 ? ' image' : ' images'));
           return;
         }
         if (filtersActive && idx >= 0 && list[idx + dir]) {
           const edge = list.at(-1);
           if (!visited.has(edge.id)) {
-            const position = positionOf(edge);
-            if (++steps % 8 === 0) flash('Skipping… Image ' + position);
+            steps++;
+            showSeeking(positionOf(edge));
             visited.add(edge.id);
             last = edge;
             center(last);
@@ -2425,6 +2526,7 @@
           const el = origin?.el || scrollParent(last.root);
           el.scrollBy({ top: Math.min(260, el.clientHeight * 0.3), behavior: 'instant' });
         }
+        if (idle === 6 && steps) showSeeking(positionOf(last), true);
         await sleep(60);
       }
       const stopped = token !== stamp;
@@ -2453,7 +2555,14 @@
               : 'No previous image loaded',
       );
     } finally {
-      if (searching === search) searching = null;
+      if (searching === search) {
+        searching = null;
+        if (viewing && current) showPosition();
+        // Only replace our own progress line, never another command's message.
+        const out = $('output');
+        if (!out.hidden && out.classList.contains('seeking'))
+          flash(viewing ? 'Stopped · Press → to continue from there' : 'Stopped');
+      }
     }
   }
 
@@ -2954,7 +3063,13 @@
       if (e.shiftKey) return;
       const k = e.key.toLowerCase();
       if (k === ',' && !current) return;
-      if (k === 'escape' && searching && !current) stamp++;
+      if (k === 'escape' && searching?.token === stamp) {
+        // Stop the search first. A second Esc closes the viewer as usual.
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        stamp++;
+        return;
+      }
       if (!commands.has(k) || (!current && (k === 'escape' || nativeOverlay()))) return;
       if (
         !current &&

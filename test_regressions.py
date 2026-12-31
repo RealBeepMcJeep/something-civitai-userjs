@@ -95,10 +95,46 @@ def video(browser, domain):
     expect(p.locator("#civitai-quickview section")).to_be_visible()
     assert p.url.endswith("/images")
     p.keyboard.press("Escape")
-    # Native player controls keep working.
+    # Native player controls on a card keep working.
     p.locator("#c1 video").evaluate("v=>{v.controls=true;v.closest('a').onclick=e=>e.preventDefault()}")
     p.locator("#c1 video").click()
     expect(p.locator("#civitai-quickview section")).to_be_hidden()
+    finish(p)
+
+
+def playback(browser, domain):
+    def clip(i):
+        base = f"https://image.civitai.com/acct/uuid{i}/"
+        return (f'<video preload="none" muted loop poster="{base}anim=false,transcode=true,width=450,optimized=true/{i}.jpeg"'
+                f' width="220" height="230"><source src="{base}transcode=true,width=450,skip=4,optimized=true/{i}.webm"></video>')
+    markup = GRID
+    for i in (1, 2, 3):
+        img = f'<img src="https://image.civitai.com/id/{i}/width=450/img.jpg" width="220" height="230">'
+        assert img in markup
+        markup = markup.replace(img, clip(i))
+    p = load(browser, domain, markup)
+    asked = []
+    p.on("request", lambda r: asked.append(r.url) if r.url.endswith(".webm") else None)
+    view = p.locator("#civitai-quickview #stage video")
+    full = "https://image.civitai.com/acct/uuid{0}/transcode=true,original=true/{0}.webm"
+    p.locator("#c1 video").click()
+    # The original is requested first. These SVG replies can't play, so the preview is next.
+    expect(view).to_have_attribute("src", "https://image.civitai.com/acct/uuid1/transcode=true,width=450,skip=4,optimized=true/1.webm")
+    assert full.format(1) in asked
+    expect(view).to_have_attribute("poster", "https://image.civitai.com/acct/uuid1/anim=false,transcode=true,width=450,optimized=true/1.jpeg")
+    expect(p.locator("#civitai-quickview output")).to_contain_text("Video unavailable")
+    # The next video is buffered ahead, but not the one after it.
+    p.wait_for_timeout(300)
+    assert full.format(2) in asked and full.format(3) not in asked
+    # Sound is off until chosen, then stays as chosen.
+    assert view.evaluate("v=>v.muted")
+    view.evaluate("v=>{v.muted=false;v.volume=.25}")
+    p.wait_for_function("marks['video.sound']?.volume===.25")
+    p.keyboard.press("j")
+    expect(p.locator("#civitai-quickview #id")).to_have_text("#2")
+    assert view.evaluate("v=>[v.muted,v.volume]") == [False, 0.25]
+    p.keyboard.press("Escape")
+    expect(view).to_have_count(0)
     finish(p)
 
 
@@ -113,11 +149,18 @@ def feed(browser, domain, total, opened, script=SCRIPT):
 def search(browser, domain):
     # Far beyond the old limit in one press. Impatient presses don't restart it.
     p, ui = feed(browser, domain, 1400, 1200)
+    badge, status = ui.locator("#position"), ui.locator("output")
+    seen = []
     for _ in range(3):
         p.keyboard.press("j")
         p.wait_for_timeout(300)
+        text = badge.inner_text()
+        assert text.startswith("⏩ Image ") and "Fast-forwarding" in status.inner_text(), text
+        seen.append(int(text.split()[-1].replace(",", "")))
+    assert seen == sorted(set(seen)) and seen[0] > 1, seen
     expect(ui.locator("#id")).to_have_text("#1201", timeout=20000)
-    expect(ui.locator("#position")).to_have_text("Image 1,201")
+    expect(badge).to_have_text("Image 1,201")
+    expect(status).to_have_text("⏩ Skipped 1,199 images")
     p.keyboard.press("k")
     expect(ui.locator("#id")).to_have_text("#1")
     finish(p)
@@ -129,9 +172,23 @@ def search(browser, domain):
     p.keyboard.press("f")
     p.wait_for_function("scrollY===0", timeout=2000)
     expect(ui.locator("#id")).to_have_text("#1")
+    expect(ui.locator("#position")).to_have_text("Image 1")
+    expect(ui.locator("output")).to_contain_text("Saved locally")
     p.keyboard.press("j")
     p.wait_for_function("scrollY>20000", timeout=250)
     expect(ui.locator("#id")).to_have_text("#1201", timeout=20000)
+    finish(p)
+
+    # Esc stops a search and leaves the viewer open. A second Esc closes it.
+    p, ui = feed(browser, domain, 1400, 1200)
+    p.keyboard.press("j")
+    p.wait_for_function("scrollY>3000", timeout=8000)
+    p.keyboard.press("Escape")
+    expect(ui.locator("output")).to_contain_text("Stopped")
+    expect(ui.locator("#position")).to_have_text("Image 1")
+    expect(ui.locator("section")).to_be_visible()
+    p.keyboard.press("Escape")
+    expect(ui.locator("section")).to_be_hidden()
     finish(p)
 
     # A feed with nothing left ends with a message at the original image.
@@ -176,6 +233,7 @@ def run(browser, domain):
     marks(browser, domain)
     reactions(browser, domain)
     video(browser, domain)
+    playback(browser, domain)
     search(browser, domain)
     capped(browser, domain)
     print("PASS regressions", domain, flush=True)
