@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.14.3
+// @version      1.15.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -40,6 +40,9 @@
   const modal = '[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open],[role=menu]';
   const supported = () =>
     /^\/(?:$|home\/?$|(?:images|videos)\/?$|models\/\d+(?:\/|$)|search\/images(?:\/|$)|user\/[^/]+\/(?:images|videos)(?:\/|$)|collections(?:\/|$))/.test(
+      location.pathname,
+    ) ||
+    /^\/(?:(?:tools|hubs)\/[^/]|challenges\/\d+(?!\/edit\/?$)(?:\/|$)|user\/[^/]+\/folders\/\d+(?:\/|$))/.test(
       location.pathname,
     );
   // The front page is a stack of short blocks. Treat it as one gallery.
@@ -245,6 +248,13 @@
     hour12: true,
   });
   const when = (t) => (t ? formatDate.format(t) : '—');
+  function saveFile(name, type, text) {
+    const link = document.createElement('a');
+    link.download = name;
+    link.href = URL.createObjectURL(new Blob([text], { type }));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
   function historyDialog() {
     close();
     pauseGrid();
@@ -302,18 +312,12 @@
     };
     $('#export').onclick = () => {
       const iso = (t) => (t ? new Date(t).toISOString() : '');
-      const blob = new Blob(
-        [
-          'image_id,last_gallery_utc,last_quickview_utc\r\n',
+      saveFile(
+        'quickview-history.csv',
+        'text/csv',
+        'image_id,last_gallery_utc,last_quickview_utc\r\n' +
           rows.map(([id, g, v]) => [id, iso(g), iso(v)].join(',')).join('\r\n'),
-        ],
-        { type: 'text/csv' },
       );
-      const link = document.createElement('a');
-      link.download = 'quickview-history.csv';
-      link.href = URL.createObjectURL(blob);
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     };
     $('#done').onclick = () => dialog.close();
     dialog.onclose = () => {
@@ -3183,6 +3187,57 @@
     refreshMarks();
     syncButtons();
   }
+  // Name in the exported file, storage key, this tab's copy, label.
+  const lists = [
+    ['favorites', 'stars', stars, 'Local favorites'],
+    ['dislikes', 'dislikes', dislikes, 'Local dislikes'],
+    ['hidden', 'hidden', hidden, 'Hidden images'],
+  ];
+  function exportLists() {
+    const data = { app: 'civitai-quickview', format: 1, exported: new Date().toISOString() };
+    for (const [name, key, set] of lists) {
+      reloadSet(set, key);
+      data[name] = [...set];
+    }
+    const day = new Date();
+    const date = [day.getFullYear(), day.getMonth() + 1, day.getDate()];
+    saveFile(
+      'quickview-lists-' + date.map((n) => String(n).padStart(2, '0')).join('-') + '.json',
+      'application/json',
+      JSON.stringify(data, null, 1),
+    );
+  }
+  // Import only adds. Check the whole file before changing any list.
+  function importLists(text) {
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      // Reported below, like any other file that is not ours.
+    }
+    if (
+      data?.app !== 'civitai-quickview' ||
+      !Number.isInteger(data.format) ||
+      !lists.every(([name]) => data.format > 1 || Array.isArray(data[name]))
+    )
+      throw new Error('This is not a Quickview lists file. Nothing was changed.');
+    if (data.format > 1)
+      throw new Error('This file is from a newer Quickview. Update this one first. Nothing was changed.');
+    let invalid = 0;
+    const added = lists.map(([name, key, set]) => {
+      const ids = data[name].map(String);
+      const valid = ids.filter((id) => /^[1-9]\d{0,14}$/.test(id));
+      invalid += ids.length - valid.length;
+      reloadSet(set, key);
+      const before = set.size;
+      for (const id of valid) set.add(id);
+      if (set.size > before) GM_setValue(key, [...set]);
+      return set.size - before;
+    });
+    refreshMarks();
+    syncButtons();
+    return { added, invalid };
+  }
   const queuedKeys = new Set();
   async function leaveHidden(t, list, i) {
     const token = stamp;
@@ -3956,12 +4011,20 @@
       #verify p{margin-bottom:10px}
       </style>
       <div class="top"><h2 class="space">Quickview settings</h2><button class="x" aria-label="Close settings">×</button></div>
-      <nav><button data-page="browse">Browsing</button><button data-page="history">History</button><button data-page="server">Parallax</button></nav>
+      <nav><button data-page="browse">Browsing</button><button data-page="lists">Lists</button><button data-page="history">History</button><button data-page="server">Parallax</button></nav>
       <article id="browse">
         <h3>Skip when finding new images</h3>
         <p class="note">← Back and → Forward replay your path. These filters apply only when you move past the last image in that path. Any enabled filter can skip an image.</p>
         <h3 id="sizeTitle">Image size</h3>
         <div class="row"><div class="space"><p id="sizeNote"></p></div><select id="size" aria-labelledby="sizeTitle" aria-describedby="sizeNote"></select></div>
+      </article>
+      <article id="lists">
+        <h3>Favorites, dislikes and hidden images</h3>
+        <p>Shared across civitai.com and civitai.red in this browser profile. Save them to a file as a backup, or to import on another computer.</p>
+        <div id="sizes"></div>
+        <div class="line"><button id="save" class="primary">Export to file</button><button id="load">Import from file</button><input id="file" type="file" accept=".json,application/json" aria-label="Quickview lists file" hidden></div>
+        <div id="loaded" role="status"></div>
+        <p>Import adds to the lists you have here. It never removes anything.</p>
       </article>
       <article id="history">
         <h3>Viewing history</h3>
@@ -4142,6 +4205,44 @@
         if (probe === check) cancelProbe();
       }
     });
+    function showLists() {
+      const group = get('#sizes');
+      group.replaceChildren();
+      for (const [, key, set, label] of lists) {
+        reloadSet(set, key);
+        add(add(group, 'div', 'row'), 'b', 'space', label + ' · ' + set.size.toLocaleString());
+      }
+      get('#save').disabled = !lists.some(([, , set]) => set.size);
+    }
+    const loaded = (msg, bad = false) => {
+      get('#loaded').textContent = msg;
+      get('#loaded').classList.toggle('bad', bad);
+    };
+    on(get('#save'), () => {
+      exportLists();
+      loaded('Exported. Look in your browser’s downloads.');
+    });
+    on(get('#load'), () => get('#file').click());
+    get('#file').onchange = async () => {
+      const file = get('#file').files[0];
+      if (!file) return;
+      try {
+        const { added, invalid } = importLists(await file.text());
+        const count = (n, one, many) => n.toLocaleString() + ' ' + (n === 1 ? one : many);
+        loaded(
+          (added.some(Boolean)
+            ? `Added ${count(added[0], 'favorite', 'favorites')}, ${count(added[1], 'dislike', 'dislikes')} and ` +
+              `${count(added[2], 'hidden image', 'hidden images')}.`
+            : 'Nothing new. Everything in this file is already in your lists.') +
+            (invalid ? ` Skipped ${count(invalid, 'entry', 'entries')} without a valid image ID.` : ''),
+        );
+        showLists();
+      } catch (error) {
+        loaded(error.message, true);
+      }
+      // Let the same file be chosen again.
+      get('#file').value = '';
+    };
     let choice = -1;
     function showCounts(counts = viewRecords()) {
       const group = get('#counts');
@@ -4185,6 +4286,8 @@
       get('#verify').hidden = true;
       choice = -1;
       if (name === 'history') showCounts();
+      if (name === 'lists') showLists();
+      loaded('');
       dialog.scrollTop = 0;
     }
     for (const b of panel.querySelectorAll('[data-page]')) on(b, () => select(b.dataset.page));

@@ -8,7 +8,7 @@ Review images in a Civitai feed without opening a detail page for every image. T
 
 1. Install [Violentmonkey for Firefox](https://addons.mozilla.org/firefox/addon/violentmonkey/).
 2. Open the install link above and confirm installation in Violentmonkey. Leave updates enabled.
-3. Reload any Civitai tabs. Use the front page, pick a model gallery or set your filters on `/images` or `/videos`. The image and video tabs of a profile, image search and collections work too. Hover an image or video and press **Space**, or click it. Use **J** and **K** to move through the gallery.
+3. Reload any Civitai tabs. Use the front page, pick a model gallery or set your filters on `/images` or `/videos`. The image and video tabs of a profile, image search, collections, tool pages, hubs, challenge entries and profile folders work too. Hover an image or video and press **Space**, or click it. Use **J** and **K** to move through the gallery.
 
 The key bindings are the same on macOS and Windows. Sign in to Civitai on the domain you are using for generation data, Civitai reactions or collections. Local dislikes work signed out. No API key is required. Disable other scripts that replace the lightbox or intercept the same keys while using Quickview.
 
@@ -120,7 +120,11 @@ In **Quickview settings → History**, check the counts and clear **Seen thumbna
 
 With the same Quickview installation in one browser profile, both domains use the same Violentmonkey storage for gallery sightings, Quickview opening times, local dislikes, favorites, hidden images, skip switches and the Parallax server setting. Review records are keyed by image ID even when you switch accounts. Refocus or reload another open tab to pick up changes.
 
-Generation snapshots and saved Parallax hashes are separate by site and account. Native reactions come from the Civitai card in the current session. Quickview does not synchronize local history or ratings between computers.
+Generation snapshots and saved Parallax hashes are separate by site and account. Native reactions come from the Civitai card in the current session. Quickview does not synchronize between computers by itself. To move your lists, see below.
+
+## Back up or move your lists
+
+Open **Quickview settings → Lists** and choose **Export to file** to save your favorites, local dislikes and hidden images as one JSON file. On another computer, choose **Import from file** in the same place. Import adds to the lists already there and never removes anything, so importing a file twice is harmless. A file Quickview does not recognize changes nothing. The file holds Civitai image IDs and the export date, and it stays on your computer. It does not include viewing history, settings or the Parallax address.
 
 ## Viewing history
 

@@ -1,4 +1,5 @@
 """Offline regressions: shared marks, long skip searches, reactions, video, layout and preloading."""
+import json
 import re
 from playwright.sync_api import expect, sync_playwright
 from test_quickview import SCRIPT, STUBS, tile
@@ -145,6 +146,102 @@ def video_pages(browser, domain):
         p.locator("#c1 video").click()
         expect(section).to_be_visible()
         finish(p)
+
+
+def more_pages(browser, domain):
+    """Tool, hub, challenge and profile folder galleries open Quickview. Their neighbouring pages do not."""
+    # A folder's overview shows cards in a plain grid, outside Civitai's masonry. Winners have no controls.
+    overview = (STYLE.replace(' class="x_queries"', "") + '<p><a id="winner" href="/images/9"><img src="https://image.civitai.com/id/9/i.jpg"'
+                ' width="100" height="100"></a></p><div style="display:flex;gap:20px">'
+                + "".join(tile(i, "feed") for i in (1, 2, 3)) + "</div></main>")
+    follow = "window.followed=0;addEventListener('click',e=>{if(e.target.closest('a')){followed++;e.preventDefault()}});"
+    pages = [("/tools/some-tool?tools=5", GRID), ("/hubs/xK3f9a/my-hub", GRID), ("/hubs/xK3f9a", GRID),
+             ("/challenges/12/a-challenge", GRID), ("/challenges/12", overview),
+             ("/user/Some_one/folders/34?type=images", GRID), ("/user/Some_one/folders/34", overview)]
+    for path, markup in pages:
+        p = load(browser, domain, markup, follow, path=path)
+        section, id = p.locator("#civitai-quickview section"), p.locator("#civitai-quickview #id")
+        p.locator("#c1 img").click()
+        expect(section).to_be_visible()
+        expect(id).to_have_text("#1")
+        p.keyboard.press("j")
+        expect(id).to_have_text("#2")
+        p.keyboard.press("k")
+        expect(id).to_have_text("#1")
+        p.keyboard.press("Escape")
+        assert p.evaluate("followed") == 0 and p.url.endswith(path)
+        if markup is overview:
+            p.locator("#winner img").click()
+            expect(section).to_be_hidden()
+            assert p.evaluate("followed--") == 1
+        finish(p)
+    p = load(browser, domain, GRID, follow)
+    for n, path in enumerate(("/tools", "/tools/", "/hubs", "/challenges", "/challenges/winners", "/challenges/create",
+                              "/challenges/events/3/x", "/challenges/12/edit", "/user/Some_one/folders", "/user/Some_one")):
+        p.evaluate("u=>history.pushState({},'',u)", path)
+        p.wait_for_timeout(550)
+        p.locator("#c1 img").click()
+        expect(p.locator("#civitai-quickview section")).to_be_hidden()
+        assert p.evaluate("followed") == n + 1, path
+    finish(p)
+
+
+def list_files(browser, domain):
+    """Favorites, dislikes and hidden images survive a trip through a file, and import only adds."""
+    seed = """{const old=Element.prototype.attachShadow;
+      Element.prototype.attachShadow=function(o){const s=old.call(this,o);if(this.closest?.('#preferences')||this.parentNode?.id==='preferences')window.prefs=s;return s}}"""
+
+    def settings(p):
+        p.evaluate("menus[menuInfo.findIndex(m=>m.caption.endsWith('· Settings'))]()")
+        p.evaluate("prefs.host.id='prefs'")
+        return lambda s: p.evaluate_handle("s=>prefs.querySelector(s)", s).as_element()
+
+    def bring(p, get, text):
+        get("#file").set_input_files({"name": "lists.json", "mimeType": "application/json", "buffer": text.encode()})
+        p.wait_for_function("prefs.querySelector('#loaded').textContent")
+        return get("#loaded").inner_text()
+
+    a = load(browser, domain, GRID, seed + "Object.assign(marks,{stars:['3','1'],dislikes:['2'],hidden:['4']});")
+    get = settings(a)
+    get("[data-page=lists]").click()
+    assert "Local favorites · 2" in get("#sizes").inner_text()
+    # Another tab added one since this page loaded.
+    a.evaluate("marks.stars=[...marks.stars,'77']")
+    with a.expect_download(timeout=4000) as d:
+        get("#save").click()
+    assert re.fullmatch(r"quickview-lists-\d{4}-\d\d-\d\d\.json", d.value.suggested_filename)
+    text = d.value.path().read_text()
+    data = json.loads(text)
+    assert (data["favorites"], data["dislikes"], data["hidden"]) == (["3", "1", "77"], ["2"], ["4"])
+    # Nothing else may leak into a file someone could share.
+    assert set(data) == {"app", "format", "exported", "favorites", "dislikes", "hidden"}
+
+    b = load(browser, "red" if domain == "com" else "com", GRID, seed + "Object.assign(marks,{stars:['1','9']});")
+    get = settings(b)
+    get("[data-page=lists]").click()
+    with b.expect_file_chooser() as chooser:
+        get("#load").click()
+    assert chooser.value
+    before = b.evaluate("JSON.stringify(marks)")
+    for bad in ("", "not json", "[]", "null", '{"app":"civitai-quickview","format":1,"favorites":["5"]}',
+                json.dumps({**data, "app": "other"}), json.dumps({**data, "hidden": "4"}), json.dumps({**data, "format": 2})):
+        assert "Nothing was changed" in bring(b, get, bad), bad
+        assert b.evaluate("JSON.stringify(marks)") == before, bad
+        get("[data-page=lists]").click()
+    assert bring(b, get, text) == "Added 2 favorites, 1 dislike and 1 hidden image."
+    assert b.evaluate("[marks.stars,marks.dislikes,marks.hidden]") == [["1", "9", "3", "77"], ["2"], ["4"]]
+    assert "Local favorites · 4" in get("#sizes").inner_text()
+    get("[data-page=lists]").click()
+    assert "Nothing new" in bring(b, get, text)
+    get("[data-page=lists]").click()
+    odd = {**data, "favorites": ["<img>", "../1", "", None, {}, 12, "007"], "dislikes": [], "hidden": []}
+    assert bring(b, get, json.dumps(odd)) == "Added 1 favorite, 0 dislikes and 0 hidden images. Skipped 6 entries without a valid image ID."
+    assert b.evaluate("marks.stars") == ["1", "9", "3", "77", "12"]
+    # The grid shows the imported marks straight away.
+    get("#done").click()
+    expect(b.locator("[data-cq-hidden]")).to_have_count(1)
+    expect(b.locator("[data-cq-star]")).to_have_count(2)
+    finish(a, b)
 
 
 def playback(browser, domain):
@@ -849,6 +946,8 @@ def run(browser, domain):
     parallax_offline(browser, domain)
     odd_names(browser, domain)
     parallax_switch(browser, domain)
+    more_pages(browser, domain)
+    list_files(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 
