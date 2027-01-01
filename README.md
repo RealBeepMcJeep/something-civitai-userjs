@@ -35,7 +35,7 @@ On model pages the native version buttons wrap onto new lines. Each pill shows t
 | 5 | Toggle 👎 Dislike locally on the hovered image or the image in the viewer |
 | I | Toggle generation data when available |
 | , | Open Quickview settings in the viewer |
-| P | Open Parallax settings when off or paused. When on, show tags or send a missing original for tagging |
+| P | Open Parallax settings when off or paused. When on, open or close the tag panel, or send a missing original for tagging |
 | C | Open Civitai’s collection chooser. Select a collection and confirm there |
 | F | Toggle a local favorite |
 | H | Hide locally and skip in navigation. Hover the hidden tile and press H again to restore it |
@@ -58,10 +58,11 @@ Quickview pauses lookups only when the address itself looks wrong, for example H
 
 **Browsing** — Open a still image with Space or a click. Quickview requests the original file from Civitai, computes SHA-256 locally, and asks Parallax for existing results. Resizing and recompression change the hash, so a previously indexed preview may differ from the original. The first check can download a larger file than the preview. Signed-in viewers can reuse encrypted file hashes in IndexedDB. The script skips videos, blurred cards, unsupported CDN URLs and thumbnails you simply scroll past.
 
+- **Panel** — **P** opens and closes the panel, and the button is lit while it is open. Quickview remembers the choice for the next image and the next visit. It never opens by itself.
 - **Ready** — PixAI and WD appear side by side in a compact panel on the left. The columns stack when the panel is too narrow to read both. Each bar shows a model score, with the highest scores first. Copy a list or expand the first 20 to see up to 50 tags per model at a minimum score of 0.35. Use **Enter** to view generation details alongside them.
 - **P · Analyze** — Press **P** or click the button to send a missing original. Pressing **P** directly over a gallery card opens it and authorizes submission if needed. The script checks the hash before uploading and follows existing jobs without resending the image.
-- **Processing** — You can keep browsing. Pressing **P** on an already running job does not start a second upload. Submitted jobs can finish in the background while this tab stays open. The results appear on the corresponding image. After a timeout, use **↻** to look up the hash again.
-- **↻** checks the server without authorizing a new upload. **×** hides the panel. Press **P** on a ready result to show it again. Recent tag results are reused in the tab. The generation cache clear command also clears stored file hashes on this domain.
+- **Processing** — You can keep browsing. Submitted jobs can finish in the background while this tab stays open. The results appear on the corresponding image. Closing the panel does not stop a job. After a timeout, use **↻** to look up the hash again.
+- **↻** checks the server without authorizing a new upload. **×** closes the panel, like **P**. Recent tag results are reused in the tab. The generation cache clear command also clears stored file hashes on this domain.
 
 **Network and privacy** — Parallax starts disabled. The cross-origin request grant and wildcard connection declaration support user-configured server names. The script requests original files from the Civitai image CDN and uses your configured base URL for Parallax requests. These requests are anonymous, so a proxy that requires browser login cookies will block them. Use a trusted network or HTTPS. Plain HTTP exposes traffic to network observers. Automatic lookups send the digest and tag options in the JSON body. Only an explicit **P** or button action can send image bytes. No embeddings are requested. JPEG, PNG, GIF and WebP are supported up to 100 MiB. Uploads over 1 MiB use resumable parts. The script does not persist the original image.
 

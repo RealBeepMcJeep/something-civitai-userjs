@@ -129,12 +129,24 @@ def check(browser, domain, base):
     p.locator("#preferences #apply").click()
     assert p.evaluate("marks['parallax.origin']") == base
     p.locator("#preferences #done").click()
+    # Tags never open the panel by themselves.
+    expect(button).to_have_text("P · Tags")
+    p.wait_for_function("lookups.length===1")
+    p.wait_for_timeout(200)
+    expect(box).to_be_hidden()
+    expect(button).to_have_attribute("aria-pressed", "false")
+    key("p")
     ready()
+    expect(button).to_have_attribute("aria-pressed", "true")
     assert p.evaluate("lastHash") == sha256(bytes([255,216,255,1])+bytes(28)).hexdigest()
     assert p.evaluate("log") == ["/id/1/original=true/img.jpg", "/v1/features/lookup"]
     box.get_by_title("Copy PixAI tags").click()
     assert p.evaluate("copied") == "moon, forest"
-    key("p")
+    button.click()
+    expect(box).to_be_hidden()
+    expect(button).to_have_attribute("aria-pressed", "false")
+    button.click()
+    ready()
     assert not p.evaluate("uploaded")
     saved = p.evaluate("marks")
     init("pending", saved=saved)
@@ -146,6 +158,10 @@ def check(browser, domain, base):
     expect(button).to_have_text("P · Analyze")
     assert p.evaluate("log") == ["/v1/features/lookup"]
     key("p")
+    p.wait_for_function("uploaded")
+    # Closing the panel leaves the job running.
+    key("p")
+    expect(box).to_be_hidden()
     key("p")
     ready()
     assert p.evaluate("log.filter(x=>x.endsWith('/extractions')).length") == 1
@@ -159,6 +175,7 @@ def check(browser, domain, base):
     assert p.evaluate("log.length") == 2
     init("retry")
     key("Space")
+    key("p")
     ready()
     assert p.evaluate("attempt") == 2
     init("miss")
@@ -169,8 +186,20 @@ def check(browser, domain, base):
     expect(button).to_have_text("P · Analyze")
     p.wait_for_function("lookups.filter(h=>h===uploaded).length >= 3")
     assert sha256(bytes([255,216,255,2])+bytes(28)).hexdigest() in p.evaluate("lookups")
+    # An open panel stays open and says what this image needs. Closed stays closed.
+    expect(box).to_contain_text("No tags yet")
+    box.get_by_title("Hide Parallax tags").click()
     expect(box).to_be_hidden()
+    expect(button).to_have_attribute("aria-pressed", "false")
     key("ArrowLeft")
+    expect(button).to_have_text("P · Tags")
+    p.wait_for_timeout(300)
+    expect(box).to_be_hidden()
+    key("p")
+    ready()
+    key("Escape")
+    p.locator("#c1 img").hover()
+    key("Space")
     ready()
     assert p.evaluate("log.filter(x=>x.endsWith('/extractions')).length") == 1
     assert not errors and not p.evaluate("problems")

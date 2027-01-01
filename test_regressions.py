@@ -674,6 +674,54 @@ def odd_names(browser, domain):
     finish(p)
 
 
+def parallax_switch(browser, domain):
+    """P opens and closes the tag panel, and only the user does. The button is lit while it is open."""
+    seed = """marks['parallax.origin']='http://px.test:1';
+      window.GM_xmlhttpRequest=o=>{Promise.resolve().then(()=>{
+        const id=/id\\/(\\d+)/.exec(o.url)?.[1];
+        if(id)return o.onload({status:200,response:Uint8Array.from([255,216,255,+id]).buffer});
+        const sha=JSON.parse(o.data).sha256[0];
+        o.onload({status:200,response:new TextEncoder().encode(JSON.stringify({results:[{sha256:sha,models:{'pixai-v1':{status:'ready',tags:[{tag:'moon',score:.9}]}}}]})).buffer});
+      });return {abort(){o.onabort()}}};"""
+    p = load(browser, domain, VIRTUAL.replace("TOTAL", "60"), seed)
+    ui = p.locator("#civitai-quickview")
+    panel, button = ui.locator("#parallax"), ui.locator('[data-k="p"]')
+
+    def browse(opened, keys="jjjkj"):
+        """Wait for tags on each image. The panel must stay as the user left it, at every moment."""
+        p.evaluate("""()=>{const px=document.querySelector('#civitai-quickview').shadowRoot.querySelector('#parallax');
+            window.states=new Set();clearInterval(window.timer);window.timer=setInterval(()=>states.add(!px.hidden),5)}""")
+        for k in keys:
+            p.keyboard.press(k)
+            p.wait_for_timeout(260)
+            expect(button).to_have_text("P · Tags")
+            expect(button).to_have_attribute("aria-pressed", "true" if opened else "false")
+            if opened:
+                expect(panel.locator(".px-bar")).to_have_count(1)
+        assert p.evaluate("[...states]") == [opened], p.evaluate("[...states]")
+
+    p.locator("a").first.click()
+    browse(False)
+    button.click()
+    expect(panel).to_be_visible()
+    browse(True)
+    button.click()
+    expect(panel).to_be_hidden()
+    browse(False)
+    p.keyboard.press("p")
+    browse(True)
+    panel.get_by_title("Hide Parallax tags").click()
+    expect(panel).to_be_hidden()
+    browse(False)
+    # The choice also outlives the viewer.
+    p.keyboard.press("p")
+    assert p.evaluate("marks['parallax.open']") is True
+    p.keyboard.press("Escape")
+    p.locator("a").first.click()
+    browse(True, "j")
+    finish(p)
+
+
 def front(browser, domain):
     """The front page is one gallery, across blocks that hold no images."""
     block = lambda ids: '<section class="x_queries" style="display:flex;gap:30px">' + "".join(tile(i, "feed") for i in ids) + "</section>"
@@ -800,6 +848,7 @@ def run(browser, domain):
     post_images(browser, domain)
     parallax_offline(browser, domain)
     odd_names(browser, domain)
+    parallax_switch(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 

@@ -22,6 +22,7 @@ def run(browser, domain):
         ready.tags=window.tags.map((tag,i)=>({tag,score:0.998-i*0.019}));
         let model=ready;
     """) + """
+    marks['parallax.open']=true;
     window.expectedBase=marks['parallax.origin']='https://parallax.example.org/api/feature';
     window.calls=[];
     window.GM_setClipboard=s=>window.copied=s;

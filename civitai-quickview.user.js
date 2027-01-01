@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.14.2
+// @version      1.14.3
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -2361,14 +2361,39 @@
     #parallax .px-bar span{min-width:0;overflow-wrap:anywhere}
     #parallax .px-bar b{font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:550;color:var(--accent)}
     #parallax .more{margin-top:4px;color:var(--accent)}
-    [data-k=p].px-hit{border-color:#508991;color:#99dfe9;background:#20373e}
     @container (max-width:315px){#parallax .px-bar{font-size:11.5px;padding-inline:3px}#parallax .px-scores{gap:5px}}
     @container (max-width:264px){#parallax .px-scores{grid-template-columns:minmax(0,1fr)}}
   `;
+  // Open or closed is the user's choice, kept from image to image. Nothing else opens the panel.
+  let pxOpen = !!GM_getValue('parallax.open', false);
+  function drawPanel(note, job) {
+    pxPanel.hidden = !pxOpen;
+    pxButton.setAttribute('aria-pressed', String(pxOpen));
+    if (!pxOpen) return false;
+    if (!pxPanel.firstChild) {
+      pxPanel.scrollTop = 0;
+      const title = add(pxPanel, 'div', 'px-top');
+      add(title, 'b', '', 'Parallax');
+      if (job) action(title, '↻', 'Refresh Parallax lookup', () => startParallax(job, false, true));
+      action(title, '×', 'Hide Parallax tags', () => {
+        openPanel(false);
+        viewer.focus();
+      });
+      add(pxPanel, 'div', 'px-note');
+      add(pxPanel, 'div', 'px-scores');
+    }
+    pxPanel.querySelector('.px-note').textContent = note;
+    return true;
+  }
+  function openPanel(open) {
+    if (pxOpen !== open) GM_setValue('parallax.open', open);
+    pxOpen = open;
+    if (pxActive) drawParallax(pxActive);
+    else if (current) drawPanel(pxSource(current).why);
+  }
   function drawParallax(job) {
     if (job !== pxActive) return;
     const ready = pxModels.some(([key]) => job.models?.[key]?.status === 'ready');
-    pxButton.classList.toggle('px-hit', ready);
     pxButton.textContent = job.status.startsWith('Failed')
       ? 'P · Failed'
       : job.missing
@@ -2385,35 +2410,14 @@
       : job.status === 'Offline'
         ? 'Parallax is not answering. Quickview tries again by itself. Press P to try now.'
         : job.status;
-    const show =
-      !job.collapsed &&
-      (ready ||
-        job.requested ||
-        job.error ||
-        job.status === 'Processing…' ||
-        job.status.startsWith('Failed'));
-    pxPanel.hidden = !show;
-    if (!show) return;
-    if (!pxPanel.firstChild) {
-      pxPanel.scrollTop = 0;
-      const title = add(pxPanel, 'div', 'px-top');
-      add(title, 'b', '', 'Parallax');
-      action(title, '↻', 'Refresh Parallax lookup', () => startParallax(job, false, true));
-      action(title, '×', 'Hide Parallax tags', () => {
-        job.collapsed = true;
-        pxPanel.hidden = true;
-        viewer.focus();
-      });
-      add(pxPanel, 'div', 'px-note');
-      add(pxPanel, 'div', 'px-scores');
-    }
-    pxPanel.querySelector('.px-note').textContent =
+    const note =
       job.error ||
       (job.status === 'Ready'
         ? 'Original · score ≥ 0.35'
         : job.missing
-          ? 'Missing tags · P to analyze'
+          ? 'No tags yet · P to analyze'
           : job.status);
+    if (!drawPanel(note, job)) return;
     const scores = pxPanel.querySelector('.px-scores');
     const signature = JSON.stringify(job.models || {});
     if (job.lastDraw === signature && scores.childElementCount) return;
@@ -2463,7 +2467,6 @@
   }
   function startParallax(job, send = false, refresh = false) {
     if (job !== pxActive) return;
-    job.collapsed = false;
     if (send && (job.running || job.status !== 'Ready')) job.requested = true;
     if (job.running) {
       drawParallax(job);
@@ -2509,7 +2512,7 @@
     pxActive = null;
     pxPanel.hidden = true;
     pxPanel.replaceChildren();
-    pxButton.classList.remove('px-hit');
+    pxButton.setAttribute('aria-pressed', 'false');
     pxButton.textContent = 'P · Tags';
     pxButton.title = 'Parallax tags (P)';
   }
@@ -2523,6 +2526,7 @@
     const source = pxSource(t);
     if (source.why) {
       pxButton.title = source.why;
+      drawPanel(source.why);
       return;
     }
     const job = (pxActive = pxJobs.get(source.key) || {
@@ -2531,10 +2535,8 @@
       cancel: new AbortController(),
       status: 'Checking…',
     });
-    if (job.running) {
-      drawParallax(job);
-      return;
-    }
+    drawParallax(job);
+    if (job.running) return;
     if (pxResting()) return pxOffline(job);
     pxTimer = setTimeout(() => startParallax(job), pxHashes.has(job.key) ? 0 : 160);
   }
@@ -2543,12 +2545,19 @@
       openSettings('server');
       return;
     }
+    // The button says "Analyze" when there is something to send. Otherwise it is a switch.
+    if (current && pxOpen && !pxActive?.missing) return openPanel(false);
     const { why } = pxSource(t);
     if (why) return flash(why);
-    if (!current) open(t);
+    const fromCard = !current;
+    if (fromCard) open(t);
     if (!pxActive || current !== t) return;
+    openPanel(true);
+    const job = pxActive;
+    const offline = job.status === 'Offline';
     // While offline, P only tries the lookup again. It does not agree to an upload.
-    startParallax(pxActive, pxActive.status !== 'Offline');
+    if (fromCard || job.missing || job.error || offline)
+      startParallax(job, !offline && (fromCard || !!job.missing));
   }
 
   // Leave the native collection chooser in charge of destination and confirmation.
