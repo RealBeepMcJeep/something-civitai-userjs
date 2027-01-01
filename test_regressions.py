@@ -336,7 +336,7 @@ def play_pause(browser, domain):
     assert p.evaluate("[state,leaked]") == ["paused", ["v"]]
     p.locator("#c1 video").click()
     p.wait_for_function("state==='playing'")
-    expect(hint).to_contain_text("V Play/Pause")
+    expect(hint).to_contain_text("Space Play · Hold 2×")
     for state, text in (("paused", "⏸ Paused"), ("playing", "▶ Playing"), ("paused", "⏸ Paused")):
         p.keyboard.press("v")
         expect(out).to_have_text(text)
@@ -352,10 +352,103 @@ def play_pause(browser, domain):
     # Images leave the key to the page.
     p.keyboard.press("j")
     expect(ui.locator("#id")).to_have_text("#2")
-    expect(hint).to_contain_text("Click Zoom")
+    expect(hint).to_contain_text("Space Next")
     p.keyboard.press("v")
     expect(out).to_be_hidden()
     assert p.evaluate("leaked") == ["v", "v"]
+    finish(p)
+
+
+def space_key(browser, domain):
+    """Space goes to the next image. On a video it plays and pauses, and doubles the speed while held."""
+    fake = """window.state='paused';const M=HTMLMediaElement.prototype;
+      Object.defineProperty(M,'paused',{get(){return state==='paused'}});Object.defineProperty(M,'error',{get(){return null}});
+      M.play=async function(){state='playing'};M.pause=function(){state='paused'};"""
+    clips = """for(const i of [4,5])document.querySelector(`a[href="/images/${i}"]`).innerHTML=
+      `<video preload="none" width="220" height="230"><source src="https://image.civitai.com/acct/uuid${i}/transcode=true,width=450/${i}.webm"></video>`;"""
+    p = load(browser, domain, VIRTUAL.replace("TOTAL", "60").replace("draw();\n</script>", "draw();" + clips + "</script>"), fake)
+    ui = p.locator("#civitai-quickview")
+    section, id, out, video = ui.locator("section"), ui.locator("#id"), ui.locator("output"), ui.locator("#stage video")
+    down, up, tap = p.keyboard.down, p.keyboard.up, p.keyboard.press
+    now = lambda: [p.evaluate("state"), video.evaluate("v=>v.playbackRate")]
+
+    def held(times):
+        for _ in range(times):
+            down("Space")  # the keyboard's own repeat
+            p.wait_for_timeout(30)
+
+    # The press that opens an image is over once it has, however long it is held.
+    p.locator('a[href="/images/1"]').hover()
+    down("Space")
+    expect(section).to_be_visible()
+    held(5)
+    expect(id).to_have_text("#1")
+    up("Space")
+    expect(id).to_have_text("#1")
+    tap("Space")
+    expect(id).to_have_text("#2")
+    # Also after clicking a button, which must not be pressed again.
+    ui.locator("[data-k=f]").click()
+    tap("Space")
+    expect(id).to_have_text("#3")
+    assert p.evaluate("marks.stars") == ["2"]
+    # Holding runs through the images, but not through a video.
+    tap("k")
+    tap("k")
+    expect(id).to_have_text("#1")
+    down("Space")
+    held(12)
+    p.wait_for_timeout(400)
+    expect(id).to_have_text("#4")
+    up("Space")
+    p.wait_for_timeout(50)
+    assert now() == ["playing", 1]
+    # Tap.
+    for state, text in (("paused", "⏸ Paused"), ("playing", "▶ Playing")):
+        tap("Space")
+        expect(out).to_have_text(text)
+        assert now() == [state, 1]
+    # Hold. The video carries on as it was, also when it was paused or at another speed.
+    for state, rate in (("playing", 1), ("paused", 1.5)):
+        if state == "paused":
+            tap("Space")
+        video.evaluate("(v,r)=>{v.playbackRate=r}", rate)
+        down("Space")
+        assert now() == [state, rate]
+        held(3)
+        p.wait_for_timeout(300)
+        assert now() == ["playing", 2]
+        expect(out).to_have_text("⏩ 2× speed")
+        up("Space")
+        assert now() == [state, rate]
+        expect(out).to_be_hidden()
+    # Leaving mid-hold never leaves a video fast, and its release does nothing.
+    video.evaluate("v=>{v.playbackRate=1;window.first=v}")
+    down("Space")
+    p.wait_for_timeout(350)
+    tap("j")
+    expect(id).to_have_text("#5")
+    held(3)
+    p.wait_for_timeout(350)
+    assert p.evaluate("first.playbackRate") == 1 and now() == ["playing", 1]
+    up("Space")
+    assert now() == ["playing", 1]
+    down("Space")
+    p.wait_for_timeout(350)
+    p.evaluate("dispatchEvent(new Event('blur'))")
+    assert now() == ["playing", 1]
+    up("Space")
+    assert now() == ["playing", 1]
+    # Clicking the video keeps the keyboard in the viewer. Esc closes it, even mid-hold.
+    video.evaluate("v=>v.focus()")
+    assert p.evaluate("document.querySelector('#civitai-quickview').shadowRoot.activeElement.tagName") == "SECTION"
+    down("Space")
+    tap("Escape")
+    expect(section).to_be_hidden()
+    held(3)
+    up("Space")
+    p.wait_for_timeout(350)
+    expect(section).to_be_hidden()
     finish(p)
 
 
@@ -978,8 +1071,7 @@ def last_image(browser, domain):
         p.wait_for_timeout(300)
         assert p.evaluate(el + ".scrollTop") == 2000
         # Far ahead, closing at once, in each of the ways to close.
-        for close in (lambda: p.keyboard.press("Escape"), lambda: p.keyboard.press("Space"),
-                      lambda: ui.locator('[data-k="escape"]').click()):
+        for close in (lambda: p.keyboard.press("Escape"), lambda: ui.locator('[data-k="escape"]').click()):
             begin()
             walk("j", 30)
             expect(id).to_have_text("#63")
@@ -1148,6 +1240,7 @@ def run(browser, domain):
     last_image(browser, domain)
     trigger_words(browser, domain)
     play_pause(browser, domain)
+    space_key(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 

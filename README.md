@@ -24,7 +24,7 @@ On model pages the native version buttons wrap onto new lines. Each pill shows t
 
 | Key | Action |
 | --- | --- |
-| Space | Open the hovered image or close the viewer |
+| Space | In the gallery, open the hovered image or video. On an image, go to the next one. On a video, tap to play or pause and hold for 2× speed |
 | J, →, ↓ | Next image |
 | K, ←, ↑ | Previous image |
 | 0 | Clear active Civitai image reactions and the local dislike |
@@ -33,7 +33,7 @@ On model pages the native version buttons wrap onto new lines. Each pill shows t
 | 3 | Toggle 😂 Laugh |
 | 4 | Toggle 😢 Cry |
 | 5 | Toggle 👎 Dislike locally on the hovered image or the image in the viewer |
-| V | Play or pause the video in the viewer |
+| V | Play or pause the video, like a tap on Space |
 | I | Toggle generation data when available |
 | , | Open Quickview settings in the viewer |
 | P | Open Parallax settings when off or paused. When on, open or close the tag panel, or send a missing original for tagging |

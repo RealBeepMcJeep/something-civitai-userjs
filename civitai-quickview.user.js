@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.17.0
+// @version      1.18.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -60,7 +60,7 @@
   const ui = host.attachShadow({ mode: 'open' });
   document.body.append(host);
   ui.innerHTML =
-    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><span id="position" aria-live="polite" aria-atomic="true"></span><span id="id"></span><div id="skips" role="group" aria-label="Skip while browsing"><span>Skip</span></div><button data-k="f" title="Local favorite (F)"><i>☆</i>Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><aside hidden tabindex="0"></aside></main><footer><div id="actions"><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><div id="react"></div><button class="next" data-k="j" aria-label="Next (J or right)">›</button><button data-k="prompt" title="Copy the full positive prompt">Copy prompt</button></div><small id="hints"><span>←→ / J K Browse</span> <span>Enter Details</span> <span>F Favorite</span> <span>H Hide</span> <span id="mediaHint">Click Zoom</span> <span>Esc Back</span></small></footer></section><output hidden role="status" aria-live="polite"></output>';
+    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><span id="position" aria-live="polite" aria-atomic="true"></span><span id="id"></span><div id="skips" role="group" aria-label="Skip while browsing"><span>Skip</span></div><button data-k="f" title="Local favorite (F)"><i>☆</i>Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><aside hidden tabindex="0"></aside></main><footer><div id="actions"><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><div id="react"></div><button class="next" data-k="j" aria-label="Next (J or right)">›</button><button data-k="prompt" title="Copy the full positive prompt">Copy prompt</button></div><small id="hints"><span>←→ / J K Browse</span> <span>Enter Details</span> <span>F Favorite</span> <span>H Hide</span> <span id="mediaHint"></span> <span>Esc Back</span></small></footer></section><output hidden role="status" aria-live="polite"></output>';
   const $ = (s) => ui.querySelector(s);
   $('style').textContent = [
     ':host{color-scheme:dark}*{box-sizing:border-box} [hidden]{display:none!important}',
@@ -2761,6 +2761,32 @@
     else v.pause();
     flash(paused ? '▶ Playing' : '⏸ Paused');
   }
+  // A tap on Space plays or pauses. Holding it plays at double speed until it is released,
+  // then the video carries on as it was.
+  let hold = null;
+  function pressVideo() {
+    const v = stage.querySelector('video');
+    const mine = (hold = { v, rate: v.playbackRate, paused: v.paused, fast: false });
+    mine.timer = setTimeout(() => {
+      if (hold !== mine || v.error) return;
+      mine.fast = true;
+      v.playbackRate = 2;
+      if (v.paused) playVideo(v);
+      flash('⏩ 2× speed');
+      clearTimeout(flashTimer);
+    }, 300);
+  }
+  function releaseVideoKey(tap = false) {
+    if (!hold) return;
+    const { v, rate, paused, fast, timer } = hold;
+    hold = null;
+    clearTimeout(timer);
+    if (fast) {
+      v.playbackRate = rate;
+      if (paused) v.pause();
+      $('output').hidden = true;
+    } else if (tap) run('v', current);
+  }
   function saveSound(v) {
     if (!v.isConnected || (v.muted === sound.muted && v.volume === sound.volume)) return;
     sound.muted = v.muted;
@@ -2948,6 +2974,7 @@
 
   let lastRender = 0;
   function render(t) {
+    releaseVideoKey();
     current = t;
     resetPromptButton();
     $('output').hidden = true;
@@ -2961,7 +2988,7 @@
     stage.replaceChildren();
     showPosition();
     $('#id').textContent = '#' + t.id;
-    $('#mediaHint').textContent = t.video ? 'V Play/Pause' : 'Click Zoom';
+    $('#mediaHint').textContent = t.video ? 'Space Play · Hold 2×' : 'Space Next';
     let media;
     if (t.video) {
       if (warmed?.id !== t.id) warmVideo(t);
@@ -3017,6 +3044,7 @@
   function close(restore = true) {
     if (!current) return;
     stamp++;
+    releaseVideoKey();
     resetPromptButton();
     const last = current,
       post = posts.get(last.id),
@@ -3353,14 +3381,14 @@
   function run(k, t) {
     if (!t) return;
     // Repeated or impatient presses must not restart a search under way.
-    const step = ['arrowright', 'arrowdown', 'j'].includes(k)
+    const step = ['arrowright', 'arrowdown', 'j'].includes(k) || (k === ' ' && current)
       ? 1
       : ['arrowleft', 'arrowup', 'k'].includes(k)
         ? -1
         : 0;
     if (step && searching?.dir === step && searching.token === stamp && (!current || searching.from === current)) return;
     stamp++;
-    if (k === 'escape' || (k === ' ' && current)) {
+    if (k === 'escape') {
       close();
       return;
     }
@@ -3807,6 +3835,27 @@
     ',',
     'i',
   ]);
+  let spaceOn = null; // what was showing when Space went down
+  window.addEventListener(
+    'keyup',
+    (e) => {
+      if (!e.isTrusted || e.key !== ' ' || !spaceOn) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      spaceOn = null;
+      releaseVideoKey(true);
+    },
+    true,
+  );
+  // The release is never seen if it happens in another window.
+  window.addEventListener('blur', () => {
+    spaceOn = null;
+    releaseVideoKey();
+  });
+  // Clicking a video gives it the keyboard, and then it answers Space as well. Keep the keys here.
+  stage.addEventListener('focusin', (e) => {
+    if (e.target.tagName === 'VIDEO') viewer.focus({ preventScroll: true });
+  });
   window.addEventListener(
     'keydown',
     (e) => {
@@ -3860,7 +3909,13 @@
       if (!t || (!current && hidden.has(t.id) && k !== 'h') || ui.querySelector('dialog[open]')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (e.repeat && !['j', 'k', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(k)) return;
+      if (k === ' ') {
+        if (!e.repeat) spaceOn = !current ? 'gallery' : current.video ? 'video' : 'image';
+        // Holding Space moves through images like →. It stops at a video, and the press
+        // that opened the viewer does not count.
+        else if (spaceOn !== 'image' || !current || current.video) return;
+        if (current?.video) return pressVideo();
+      } else if (e.repeat && !['j', 'k', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(k)) return;
       run(k, t);
     },
     true,
