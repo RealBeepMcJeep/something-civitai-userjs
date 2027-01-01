@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.15.0
+// @version      1.16.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -2960,7 +2960,8 @@
     stamp++;
     lastURL = location.href;
     const el = scrollParent(t.root);
-    origin = { el, top: el.scrollTop, left: el.scrollLeft, focus: document.activeElement };
+    const { id, root } = t;
+    origin = { el, top: el.scrollTop, left: el.scrollLeft, focus: document.activeElement, id, root };
     pauseGrid();
     viewer.hidden = false;
     viewer.focus({ preventScroll: true });
@@ -2971,6 +2972,10 @@
     if (!current) return;
     stamp++;
     resetPromptButton();
+    const last = current,
+      post = posts.get(last.id),
+      root = live(last) ? last.root : post && postCard(post, last.group),
+      scroll = trail[cursor].scroll;
     current = null;
     shownPost = null;
     posts.clear();
@@ -2990,20 +2995,58 @@
     stage.replaceChildren();
     $('output').hidden = true;
     cache.clear();
-    if (restore && origin.el.isConnected) {
-      origin.el.scrollTo({ top: origin.top, left: origin.left, behavior: 'instant' });
-      if (origin.focus?.isConnected) origin.focus.focus?.({ preventScroll: true });
-    }
+    if (restore && origin.el.isConnected) leaveAt(origin, last, root, scroll, post?.ids || new Set([last.id]));
     origin = null;
     resumeGrid();
   }
+  // Leave the page at the last image viewed. Don't move it at all if that image was in
+  // view when the viewer opened.
+  let returning = 0;
+  function leaveAt(from, last, root, scroll, ids) {
+    const { el } = from;
+    const opened = last.id === from.id || (root && root === from.root);
+    const box = root && boxOf(root);
+    const top = box && offsetIn(box, el) + el.scrollTop - from.top;
+    if (opened || (box && top >= 0 && top + box.height <= el.clientHeight)) {
+      el.scrollTo({ top: from.top, left: from.left, behavior: 'instant' });
+      if (from.focus?.isConnected) from.focus.focus?.({ preventScroll: true });
+      if (!opened) glow(root);
+      return;
+    }
+    if (root) {
+      centerCard(root, el);
+      glow(root);
+      return;
+    }
+    // The feed dropped this card. Go back to where it was, and it returns in a moment.
+    el.scrollTo({ top: scroll, left: from.left, behavior: 'instant' });
+    const token = (returning = stamp);
+    let tries = 30;
+    const wait = () => {
+      if (token !== stamp || current || !tries--) return;
+      const scope = last.group.isConnected ? last.group : document;
+      const link = [...scope.querySelectorAll(LINK)].find((a) => ids.has(imageId(a)) && cardFor(a));
+      if (!link) return setTimeout(wait, 30);
+      returning = 0;
+      centerCard(cardFor(link), el);
+      glow(cardFor(link));
+    };
+    wait();
+  }
+  // Point out the card for a moment, so it is easy to find in the grid.
+  function glow(root) {
+    const line = { outline: '3px solid #8ae3d0', outlineOffset: '-3px' };
+    root.animate?.([line, { ...line, offset: 0.5 }, { ...line, outlineColor: '#8ae3d000' }], 1800);
+  }
   // Follow the site's mounted cards, including masonry columns recycled during scrolling.
   function center(t) {
-    if (!live(t)) return;
-    const box = boxOf(t.root);
-    const el = origin?.el || scrollParent(t.root);
-    const y = el === document.scrollingElement ? 0 : el.getBoundingClientRect().top;
-    const offset = box.top + box.height / 2 - y;
+    if (live(t)) centerCard(t.root, origin?.el || scrollParent(t.root));
+  }
+  const offsetIn = (box, el) =>
+    box.top - (el === document.scrollingElement ? 0 : el.getBoundingClientRect().top);
+  function centerCard(root, el) {
+    const box = boxOf(root);
+    const offset = offsetIn(box, el) + box.height / 2;
     if (offset < el.clientHeight * 0.24 || offset > el.clientHeight * 0.76)
       el.scrollBy({ top: offset - el.clientHeight / 2, behavior: 'instant' });
   }
@@ -3105,7 +3148,7 @@
           } else {
             open(next);
             center(next);
-            trail[cursor].scroll = scroller.scrollTop;
+            origin.top = trail[cursor].scroll = scroller.scrollTop;
           }
           const skipped = rankOf(next) - rankOf(from) - 1;
           if (steps && skipped > 0)
@@ -3654,11 +3697,12 @@
     },
     { passive: true, capture: true },
   );
-  // A search started from a thumbnail scrolls the page. Give it back on request.
+  // A search started from a thumbnail scrolls the page, and so does closing the viewer.
+  // Give the page back on request.
   window.addEventListener(
     'wheel',
     (e) => {
-      if (e.isTrusted && searching && !current) stamp++;
+      if (e.isTrusted && (searching || returning === stamp) && !current) stamp++;
     },
     { passive: true, capture: true },
   );

@@ -819,6 +819,88 @@ def parallax_switch(browser, domain):
     finish(p)
 
 
+def last_image(browser, domain):
+    """Closing leaves the gallery at the last image viewed, unless it was in view to begin with."""
+    grid = VIRTUAL.replace("TOTAL", "800")
+    # Civitai scrolls a box inside the page, not the page itself.
+    boxed = (grid.replace("<main", '<div id="box" style="position:fixed;top:60px;bottom:0;left:0;right:0;overflow:auto"><main')
+             .replace("</main>", "</main></div>").replace("scrollY", "box.scrollTop").replace("addEventListener('scroll'", "box.addEventListener('scroll'"))
+    for markup, el, top in ((grid, "document.scrollingElement", 0), (boxed, "box", 60)):
+        p = load(browser, domain, markup)
+        ui = p.locator("#civitai-quickview")
+        section, id = ui.locator("section"), ui.locator("#id")
+        height = p.evaluate(el + ".clientHeight")
+
+        def begin(at=2000, card=33):
+            p.evaluate(f"y=>{el}.scrollTop=y", at)
+            p.wait_for_timeout(250)
+            p.locator(f'a[href="/images/{card}"]').click()
+            expect(id).to_have_text(f"#{card}")
+
+        def walk(key, n):
+            at = int(id.inner_text()[1:])
+            for i in range(1, n + 1):
+                p.keyboard.press(key)
+                p.wait_for_function("s=>document.querySelector('#civitai-quickview').shadowRoot.querySelector('#id').textContent===s",
+                                    arg=f"#{at + (i if key == 'j' else -i)}")
+
+        def closed(image):
+            """The card is well inside the window and outlined."""
+            expect(section).to_be_hidden()
+            card = p.locator(f'article:has(a[href="/images/{image}"])')
+            expect(card).to_have_count(1)
+            p.wait_for_function("i=>document.querySelector(`article:has(a[href='/images/${i}'])`).getAnimations().length===1", arg=image)
+            y = card.bounding_box()["y"] - top
+            assert height * .24 - 125 <= y <= height * .76 - 115, (image, y)
+
+        # Its neighbour was in view already. The page does not move.
+        begin()
+        walk("j", 2)
+        expect(id).to_have_text("#35")
+        p.wait_for_timeout(300)
+        p.keyboard.press("Escape")
+        expect(section).to_be_hidden()
+        p.wait_for_timeout(300)
+        assert p.evaluate(el + ".scrollTop") == 2000
+        # Far ahead, closing at once, in each of the ways to close.
+        for close in (lambda: p.keyboard.press("Escape"), lambda: p.keyboard.press("Space"),
+                      lambda: ui.locator('[data-k="escape"]').click()):
+            begin()
+            walk("j", 30)
+            expect(id).to_have_text("#63")
+            close()
+            closed(63)
+        # Back past cards the feed has already dropped, without letting the page catch up.
+        begin()
+        for _ in range(8):
+            walk("j", 10)
+            p.wait_for_timeout(260)
+        expect(id).to_have_text("#113")
+        walk("k", 50)
+        expect(id).to_have_text("#63")
+        p.keyboard.press("Escape")
+        closed(63)
+        # All the way back to the first one: exactly where it began.
+        begin()
+        walk("j", 30)
+        p.wait_for_timeout(300)
+        walk("k", 30)
+        expect(id).to_have_text("#33")
+        p.keyboard.press("Escape")
+        p.wait_for_timeout(300)
+        assert p.evaluate(el + ".scrollTop") == 2000
+        # Browsing carries on from there.
+        begin()
+        walk("j", 30)
+        p.keyboard.press("Escape")
+        closed(63)
+        p.locator('a[href="/images/63"]').click()
+        expect(id).to_have_text("#63")
+        p.keyboard.press("j")
+        expect(id).to_have_text("#64")
+        finish(p)
+
+
 def front(browser, domain):
     """The front page is one gallery, across blocks that hold no images."""
     block = lambda ids: '<section class="x_queries" style="display:flex;gap:30px">' + "".join(tile(i, "feed") for i in ids) + "</section>"
@@ -948,6 +1030,7 @@ def run(browser, domain):
     parallax_switch(browser, domain)
     more_pages(browser, domain)
     list_files(browser, domain)
+    last_image(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 

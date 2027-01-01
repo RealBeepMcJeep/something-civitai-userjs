@@ -40,7 +40,7 @@ On model pages the native version buttons wrap onto new lines. Each pill shows t
 | F | Toggle a local favorite |
 | H | Hide locally and skip in navigation. Hover the hidden tile and press H again to restore it |
 | Enter | Show generation data in Quickview, or retry a failed lookup |
-| Esc | Close the viewer and return to the original scroll position |
+| Esc | Close the viewer and return to the gallery at the last image you viewed |
 
 The viewer reserves equal space for Parallax and Info, so either can open or close without shifting, resizing or covering the image. This leaves less room for wide images even when both panels are closed. Previous, Next, **Copy prompt** and reaction feedback are in the footer. On narrow windows, skip switches are available from Settings.
 
@@ -155,6 +155,7 @@ The script stores the image ID in Violentmonkey. It sends no dislike request to 
 - C closes the viewer at the selected card and opens the native menu. If the menu text changes, select the collection action manually. No destination is chosen automatically.
 - Local favorites, dislikes and hidden IDs are saved in this script’s Violentmonkey storage. They are shared by both domains in the same browser profile. They are independent of your Civitai account. No analytics, external runtime libraries or background uploads.
 - On long feeds, Quickview scrolls the original page behind the viewer to bring more cards into view. It shows the next image first and scrolls a moment later. If the site stops loading, close the viewer and scroll normally. On heavily changing feeds, returning to the same scroll offset may show different items.
+- Closing the viewer leaves the gallery at the last image you viewed and outlines its card for a moment. If that card was already in view when you opened the viewer, the page stays exactly where it was.
 
 ## Updates and development
 
