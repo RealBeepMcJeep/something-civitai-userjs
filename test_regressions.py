@@ -244,6 +244,121 @@ def list_files(browser, domain):
     finish(a, b)
 
 
+def trigger_words(browser, domain):
+    """LoRAs list their trigger words, with a button to copy each one or all of them."""
+    stub = """window.calls=[];window.down=0;window.GM_setClipboard=s=>window.copied=s;
+    const V={71:['Checkpoint',['not shown']],72:['LORA',['Fleurdelis','  the iris, swordsoul, ','Fleurdelis','',null,'37ban,']],
+      73:['LORA',[]],74:['LoCon',Array.from({length:8},(_,i)=>'Word '+i+(i===7?' very long'.repeat(60):''))],75:['TextualInversion',['<img src=x>']]};
+    window.fetch=async url=>{
+      const u=new URL(url),last=u.pathname.split('/').pop();
+      if(u.pathname.startsWith('/images/'))return new Response('<html></html>');
+      if(u.pathname.includes('/model-versions/')){
+        calls.push(last);await new Promise(r=>setTimeout(r,150));
+        if(down)return new Response('{}',{status:down});
+        return Response.json({id:+last,modelId:7,name:'v1',baseModel:'SDXL',model:{name:'Model '+last,type:V[last][0]},trainedWords:V[last][1],files:[]});
+      }
+      const id=+u.searchParams.get('imageId');
+      // Image 3: Civitai names its resources. Only the words are missing.
+      if(last==='image.getGenerationData'){
+        const named=[[71,'Checkpoint'],[72,'LORA']].map(([v,t])=>({modelId:3,modelVersionId:v,modelName:'Given '+v,versionName:'x',modelType:t}));
+        return JSON.parse(u.searchParams.get('input')).json.id===3?Response.json({result:{data:{json:{meta:{prompt:'Three'},resources:named}}}}):new Response('{}',{status:403});
+      }
+      return Response.json({items:[{id,meta:{id,meta:{prompt:'P'+id}},modelVersionIds:{1:[71,72,73],2:[74,75]}[id]||[]}]});
+    };"""
+    p = load(browser, domain, VIRTUAL.replace("TOTAL", "40"), stub)
+    ui = p.locator("#civitai-quickview")
+    info = ui.locator("aside")
+    words, chips = info.locator(".words"), info.locator(".word:visible")
+    p.locator("a").first.click()
+    p.keyboard.press("i")
+    # None for the checkpoint. Tidied, and in the creator's own capitals.
+    expect(words).to_have_count(2)
+    expect(chips).to_have_text(["Fleurdelis", "the iris, swordsoul", "37ban"])
+    assert chips.first.evaluate("e=>getComputedStyle(e).textTransform") == "none"
+    expect(words.nth(1)).to_have_text("No trigger words listed")
+    words.first.get_by_title("Copy trigger words").click()
+    assert p.evaluate("copied") == "Fleurdelis, the iris, swordsoul, 37ban"
+    expect(ui.locator("output")).to_have_text("Copied trigger words")
+    chips.nth(2).click()
+    assert p.evaluate("copied") == "37ban"
+    info.get_by_title("Copy all").click()
+    assert "Model 72 · v1 · LORA · Trigger words: Fleurdelis, the iris, swordsoul, 37ban" in p.evaluate("copied")
+    assert "not shown" not in p.evaluate("copied")
+    p.keyboard.press("j")
+    expect(chips).to_have_count(6)
+    assert words.nth(1).locator(".word").inner_text() == "<img src=x>" and info.locator("img").count() == 0
+    words.first.get_by_text("Show 3 more").click()
+    expect(chips).to_have_count(9)
+    # A very long entry stays on one line inside the panel, and copies whole.
+    box, panel = chips.nth(7).bounding_box(), info.bounding_box()
+    assert box["height"] < 30 and box["x"] + box["width"] <= panel["x"] + panel["width"], (box, panel)
+    chips.nth(7).click()
+    assert len(p.evaluate("copied")) == len("Word 7") + 600
+    assert info.evaluate("e=>e.scrollWidth<=e.clientWidth")
+    finish(p)
+
+    # Civitai's own names stay. A failed lookup shows no words, and the next visit tries again.
+    p = load(browser, domain, VIRTUAL.replace("TOTAL", "40"), stub)
+    info = p.locator("#civitai-quickview aside")
+    p.evaluate("down=503")
+    p.locator('a[href="/images/3"]').click()
+    p.keyboard.press("i")
+    expect(info).to_contain_text("Three")
+    p.wait_for_function("calls.length===1")
+    p.wait_for_timeout(300)
+    expect(info.locator(".words")).to_have_count(0)
+    p.evaluate("down=0")
+    p.keyboard.press("j")
+    expect(p.locator("#civitai-quickview #id")).to_have_text("#4")
+    p.keyboard.press("k")
+    expect(info.locator(".word")).to_have_text(["Fleurdelis", "the iris, swordsoul", "37ban"])
+    assert [x.split("\n")[0] for x in info.locator(".model").all_inner_texts()] == ["Given 71", "Given 72"]
+    assert p.evaluate("calls") == ["72", "72"]
+    finish(p)
+
+
+def play_pause(browser, domain):
+    """V plays and pauses the video in the viewer, and does nothing elsewhere."""
+    base = "https://image.civitai.com/acct/uuid1/"
+    img = '<img src="https://image.civitai.com/id/1/width=450/img.jpg" width="220" height="230">'
+    assert img in GRID
+    markup = GRID.replace(img, f'<video preload="none" muted loop width="220" height="230"><source src="{base}transcode=true,width=450/1.webm"></video>')
+    # Stand in for a real clip, which these pages do not have.
+    fake = """window.state='paused';window.leaked=[];addEventListener('keydown',e=>leaked.push(e.key));
+      const M=HTMLMediaElement.prototype;Object.defineProperty(M,'paused',{get(){return state==='paused'}});
+      Object.defineProperty(M,'error',{get(){return window.broken||null}});
+      M.play=async function(){state='playing'};M.pause=function(){state='paused'};"""
+    p = load(browser, domain, markup, fake)
+    ui = p.locator("#civitai-quickview")
+    out, hint = ui.locator("output"), ui.locator("#hints")
+    p.locator("#c1 video").hover()
+    p.keyboard.press("v")
+    assert p.evaluate("[state,leaked]") == ["paused", ["v"]]
+    p.locator("#c1 video").click()
+    p.wait_for_function("state==='playing'")
+    expect(hint).to_contain_text("V Play/Pause")
+    for state, text in (("paused", "⏸ Paused"), ("playing", "▶ Playing"), ("paused", "⏸ Paused")):
+        p.keyboard.press("v")
+        expect(out).to_have_text(text)
+        assert p.evaluate("state") == state
+    # Clicking the player's own controls moves focus there. The key still works.
+    ui.locator("#stage video").evaluate("v=>v.focus()")
+    p.keyboard.press("v")
+    assert p.evaluate("state") == "playing"
+    p.evaluate("broken={code:4}")
+    p.keyboard.press("v")
+    expect(out).to_contain_text("Video unavailable")
+    p.evaluate("broken=null")
+    # Images leave the key to the page.
+    p.keyboard.press("j")
+    expect(ui.locator("#id")).to_have_text("#2")
+    expect(hint).to_contain_text("Click Zoom")
+    p.keyboard.press("v")
+    expect(out).to_be_hidden()
+    assert p.evaluate("leaked") == ["v", "v"]
+    finish(p)
+
+
 def playback(browser, domain):
     def clip(i):
         base = f"https://image.civitai.com/acct/uuid{i}/"
@@ -1031,6 +1146,8 @@ def run(browser, domain):
     more_pages(browser, domain)
     list_files(browser, domain)
     last_image(browser, domain)
+    trigger_words(browser, domain)
+    play_pause(browser, domain)
     front(browser, domain)
     print("PASS regressions", domain, flush=True)
 

@@ -50,6 +50,8 @@ def check(browser, domain):
         ]
     }
 
+    lookups = []
+
     def route(r):
         u = urlparse(r.request.url)
         props = {"session": {"user": {"id": viewer}} if viewer else None,
@@ -61,6 +63,11 @@ def check(browser, domain):
         if r.request.resource_type == "image":
             return r.fulfill(content_type="image/svg+xml",
                              body='<svg xmlns="http://www.w3.org/2000/svg" width="420" height="500"/>')
+        if "/model-versions/" in u.path:
+            version = int(u.path.split("/")[-1])
+            lookups.append(version)
+            return r.fulfill(json={"id": version, "modelId": 99, "name": "other", "model": {"name": "Other", "type": "LORA"},
+                                   "trainedWords": [f"word {version}"]})
         requests.append(u.path)
         assert r.request.method == "GET" and u.hostname == "civitai." + domain
         if u.path.startswith("/images/"):
@@ -201,10 +208,26 @@ def check(browser, domain):
     expect(box).to_contain_text("Watercolor, late")
     expect(box.locator(".model").first).to_contain_text("Sunlight")
     expect(box).to_contain_text("14.5K followers")
-    upgraded = len(requests)
+    expect(box).to_contain_text("word 10")
+    upgraded = len(requests), len(lookups)
     visit()
     expect(box).to_contain_text("Watercolor, late")
-    assert len(requests) == upgraded
+    expect(box).to_contain_text("word 10")
+    assert (len(requests), len(lookups)) == upgraded
+    # Snapshots from before 1.17 have names but no trigger words. Add them once, without a new snapshot.
+    viewer = 16
+    p.evaluate("""() => marks['details.v1.1'] = [{
+        key:location.hostname+'/16/1',expires:Date.now()+5000,
+        data:{prompt:'Saved before 1.17',author:'Example',params:[],tags:[],
+              resources:[{model:5,version:42,name:'Known name',versionName:'v1',type:'LORA'}]}
+    }]""")
+    for _ in range(2):
+        visit()
+        expect(box).to_contain_text("Known name")
+        expect(box).to_contain_text("word 42")
+        p.wait_for_timeout(200)
+    assert (len(requests), len(lookups)) == (upgraded[0], upgraded[1] + 1)
+    viewer = 15
     del requests[20:]
     # Denied site storage must leave generation usable in memory.
     blocked = True

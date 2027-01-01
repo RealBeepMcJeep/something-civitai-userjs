@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai Quickview
 // @namespace    https://github.com/RealBeepMcJeep/something-civitai-userjs
-// @version      1.16.0
+// @version      1.17.0
 // @description  Review Civitai galleries in place. Preload nearby images, browse with arrows or J/K and toggle native reactions with 1–4. 5 dislikes locally, 0 clears. Skip seen or reacted images. Optional Parallax tags with P.
 // @match        https://civitai.com/*
 // @match        https://civitai.red/*
@@ -60,7 +60,7 @@
   const ui = host.attachShadow({ mode: 'open' });
   document.body.append(host);
   ui.innerHTML =
-    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><span id="position" aria-live="polite" aria-atomic="true"></span><span id="id"></span><div id="skips" role="group" aria-label="Skip while browsing"><span>Skip</span></div><button data-k="f" title="Local favorite (F)"><i>☆</i>Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><aside hidden tabindex="0"></aside></main><footer><div id="actions"><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><div id="react"></div><button class="next" data-k="j" aria-label="Next (J or right)">›</button><button data-k="prompt" title="Copy the full positive prompt">Copy prompt</button></div><small id="hints"><span>←→ / J K Browse</span> <span>Enter Details</span> <span>F Favorite</span> <span>H Hide</span> <span>Click Zoom</span> <span>Esc Back</span></small></footer></section><output hidden role="status" aria-live="polite"></output>';
+    '<style></style><section hidden role="dialog" aria-modal="true" tabindex="-1" aria-label="Civitai Quickview"><header><span id="position" aria-live="polite" aria-atomic="true"></span><span id="id"></span><div id="skips" role="group" aria-label="Skip while browsing"><span>Skip</span></div><button data-k="f" title="Local favorite (F)"><i>☆</i>Favorite</button><button data-k="h" title="Hide locally (H)">Hide</button><button data-k="c" title="Save to a Civitai collection (C)">Collection</button><button data-k="p" title="Parallax tags (P)">P · Tags</button><button data-k="i" title="Generation data (Enter or I)">Info</button><button data-k="page" title="Open image page in a new tab">Open ↗</button><button data-k="settings" title="Quickview settings (,)" aria-label="Quickview settings">Settings</button><button data-k="escape" aria-label="Close (Esc)">✕</button></header><main><div id="parallax" hidden tabindex="0" role="complementary" aria-label="Parallax image tags"></div><div id="stage"></div><aside hidden tabindex="0"></aside></main><footer><div id="actions"><button class="prev" data-k="k" aria-label="Previous (K or left)">‹</button><div id="react"></div><button class="next" data-k="j" aria-label="Next (J or right)">›</button><button data-k="prompt" title="Copy the full positive prompt">Copy prompt</button></div><small id="hints"><span>←→ / J K Browse</span> <span>Enter Details</span> <span>F Favorite</span> <span>H Hide</span> <span id="mediaHint">Click Zoom</span> <span>Esc Back</span></small></footer></section><output hidden role="status" aria-live="polite"></output>';
   const $ = (s) => ui.querySelector(s);
   $('style').textContent = [
     ':host{color-scheme:dark}*{box-sizing:border-box} [hidden]{display:none!important}',
@@ -1188,6 +1188,15 @@
   // the model's name, its page and the version's name. One request per version in each tab.
   const versionNames = new Map();
   const unnamed = (r) => r.version && !r.model && !r.gone && (!r.name || /^Version #/.test(r.name));
+  // Made to be added to a checkpoint, and often started by words in the prompt.
+  const isAddon = (r) => /^(lora|locon|lycoris|dora|textualinversion|embedding)$/i.test(r.type);
+  const incomplete = (r) => unnamed(r) || (r.version && !r.gone && !r.words && isAddon(r));
+  function triggerWords(list) {
+    const words = (Array.isArray(list) ? list : [])
+      .filter((w) => typeof w === 'string')
+      .map((w) => w.replace(/^[\s,]+|[\s,]+$/g, ''));
+    return [...new Set(words)].filter(Boolean);
+  }
   function lookUpVersion(version) {
     let lookup = versionNames.get(version);
     if (!lookup) {
@@ -1204,6 +1213,7 @@
               versionName: v.name,
               base: v.baseModel,
               type: v.model.type,
+              words: triggerWords(v.trainedWords),
             },
             // What an image made elsewhere can call this version.
             aliases: files
@@ -1222,14 +1232,16 @@
     return lookup;
   }
   async function nameResources(d, signal, update) {
-    const queue = d.resources.filter(unnamed);
+    const queue = d.resources.filter(incomplete);
     if (!queue.length) return false;
     let found = false;
     async function next() {
       for (let r; !signal.aborted && (r = queue.shift()); ) {
         try {
           const { info, aliases } = await lookUpVersion(r.version);
-          Object.assign(r, info);
+          // Keep the name Civitai gave for this image, if it gave one.
+          if (unnamed(r)) Object.assign(r, info);
+          else r.words = info.words || [];
           r.strength ??= d.used?.find((u) => [u.hash, u.name].some((x) => aliases.includes(x)))?.weight;
           found = true;
         } catch (error) {
@@ -1522,11 +1534,12 @@
       // Snapshots from before 1.14 can lack resources, or list them only by number.
       old = entry?.data.publicSource === true ? entry : null;
       if (entry && !old) {
-        // Try again for names that could not be loaded when it was saved.
-        if (entry.data.resources?.some(unnamed)) {
+        // Add names and trigger words that are missing from the snapshot, without holding it up.
+        if (entry.data.resources?.some(incomplete)) {
           show(entry.data);
-          if ((await nameResources(entry.data, signal, show)) && viewerAccount() && !signal.aborted)
-            await saveRecord(key, entry, signal).catch(() => {});
+          nameResources(entry.data, signal, show)
+            .then((found) => found && viewerAccount() && !signal.aborted && saveRecord(key, entry, signal))
+            .catch(() => {});
         }
         return entry;
       }
@@ -1600,6 +1613,8 @@
     aside .moderated{background:#492a30;color:#ffb3b7}
     aside .rating{background:#8d2d35;color:white}
     aside .model{flex-wrap:nowrap;margin-top:9px;gap:5px}
+    aside .words{gap:4px 5px;margin-top:3px}aside .words .more{margin:0}
+    aside .word{max-width:100%;padding:1px 7px;border-radius:4px;background:#34383d;color:#eef0f3;font-weight:500;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     aside .name{color:inherit;text-underline-offset:3px;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     aside .download{background:#1771bf;color:white;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;text-decoration:none;font-size:15px;flex-shrink:0}
     aside .muted{color:#a6aab4;font-size:12px}
@@ -1756,6 +1771,20 @@
       // A checkpoint is not mixed in at a strength.
       if (+r.strength && !/^(checkpoint|diffusionmodel)$/i.test(r.type))
         add(row, 'span', 'badge neutral', r.strength);
+      if (!r.words || !isAddon(r)) return;
+      const words = add(container || group, 'div', 'row words');
+      if (!r.words.length) return add(words, 'span', 'muted', 'No trigger words listed');
+      add(words, 'span', 'muted', 'Trigger words');
+      expandable(words, r.words, 5, (word, extra) =>
+        action(
+          extra || words,
+          word,
+          'Copy “' + word + '”',
+          () => writeClipboard(word, word.length > 40 ? word.slice(0, 40) + '…' : word),
+          'word',
+        ),
+      );
+      copy(words, 'trigger words', r.words.join(', '));
     });
   }
   // The settings Civitai lists, in its order. The rest stay available under "Show more".
@@ -1790,7 +1819,15 @@
           d.negative && 'Negative prompt: ' + d.negative,
           d.params.map(([k, v]) => k + ': ' + v).join(', '),
           ...d.resources.map((r) =>
-            [r.name || 'Version ' + r.version, r.versionName, r.type, r.strength].filter(nonEmpty).join(' · '),
+            [
+              r.name || 'Version ' + r.version,
+              r.versionName,
+              r.type,
+              r.strength,
+              isAddon(r) && r.words?.length ? 'Trigger words: ' + r.words.join(', ') : null,
+            ]
+              .filter(nonEmpty)
+              .join(' · '),
           ),
         ]
           .filter(Boolean)
@@ -2716,6 +2753,14 @@
       setTimeout(() => (v.onvolumechange = () => saveSound(v)), 100);
     });
   }
+  function togglePlay() {
+    const v = stage.querySelector('video');
+    if (!v || v.error) return flash('Video unavailable. Use Open ↗ for the image page.');
+    const paused = v.paused;
+    if (paused) playVideo(v);
+    else v.pause();
+    flash(paused ? '▶ Playing' : '⏸ Paused');
+  }
   function saveSound(v) {
     if (!v.isConnected || (v.muted === sound.muted && v.volume === sound.volume)) return;
     sound.muted = v.muted;
@@ -2916,6 +2961,7 @@
     stage.replaceChildren();
     showPosition();
     $('#id').textContent = '#' + t.id;
+    $('#mediaHint').textContent = t.video ? 'V Play/Pause' : 'Click Zoom';
     let media;
     if (t.video) {
       if (warmed?.id !== t.id) warmVideo(t);
@@ -3320,6 +3366,7 @@
     }
     if (k === 'settings' || k === ',') return openSettings();
     if (k === 'prompt') return copyPrompt(t);
+    if (k === 'v') return togglePlay();
     if (k === 'page') {
       window.open(t.href, '_blank', 'noopener,noreferrer');
       return;
@@ -3756,6 +3803,7 @@
     'h',
     'c',
     'p',
+    'v',
     ',',
     'i',
   ]);
@@ -3790,6 +3838,7 @@
       if (e.shiftKey) return;
       const k = e.key.toLowerCase();
       if (k === ',' && !current) return;
+      if (k === 'v' && !current?.video) return;
       if (k === 'escape' && searching?.token === stamp) {
         // Stop the search first. A second Esc closes the viewer as usual.
         e.preventDefault();
